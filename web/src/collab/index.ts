@@ -21,6 +21,7 @@ export {
   parseExcalidrawDocument,
   serializeExcalidrawDocument,
   type ExcalidrawFileDocument,
+  type ExcalidrawSerializedFile,
 } from "./excalidraw-file.js";
 export {
   blobToDataUrl,
@@ -52,12 +53,14 @@ export {
 export {
   isValidFiniteElement,
   mergeSceneElements,
+  protectImagesFromEraser,
   shouldReplaceElement,
   VersionDiffTracker,
 } from "./reconcile.js";
 export type {
   ClientToServerMessage,
   CollaboratorInfo,
+  CollaboratorsMessage,
   ConnectionStatus,
   CursorMessage,
   CursorToolKind,

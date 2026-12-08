@@ -138,7 +138,7 @@ describe("Task T5 Part A: Snapshot Backup, Two-Stage Alarm, and 1-Click Restore"
     expect(backupDataAfter.has_backup).toBe(true);
     expect(backupDataAfter.element_count).toBe(1);
 
-    // Now restore from local_backup
+    // Now restore from local_backup -> MUST restore rect-1 (NOT restored-el!)
     const restoreLocalRes = await conn.board.fetch(
       new Request("http://internal/internal/restore", {
         method: "POST",
@@ -154,6 +154,26 @@ describe("Task T5 Part A: Snapshot Backup, Two-Stage Alarm, and 1-Click Restore"
     };
     expect(restoreLocalData.ok).toBe(true);
     expect(restoreLocalData.elementsCount).toBe(1);
+
+    const exportAfterLocalRestore = await conn.board.fetch(
+      new Request("http://internal/internal/export", { method: "GET" }),
+    );
+    const exportDataAfter = (await exportAfterLocalRestore.json()) as {
+      elements: Array<{ id: string }>;
+    };
+    expect(exportDataAfter.elements[0]?.id).toBe("rect-1");
+
+    // Connected client socket must have received an authoritative replace snapshot
+    const lastSent = conn.clientSocket.sentMessages[conn.clientSocket.sentMessages.length - 1];
+    expect(lastSent).toBeDefined();
+    const parsedBroadcast = JSON.parse(lastSent ?? "{}") as {
+      type: string;
+      replace?: boolean;
+      elements?: Array<{ id: string }>;
+    };
+    expect(parsedBroadcast.type).toBe("snapshot");
+    expect(parsedBroadcast.replace).toBe(true);
+    expect(parsedBroadcast.elements?.[0]?.id).toBe("rect-1");
   });
 
   it("handles two-stage alarm: fast snapshot flush followed by quiet window backup", async () => {

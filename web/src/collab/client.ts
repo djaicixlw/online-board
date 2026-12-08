@@ -587,6 +587,14 @@ export class BoardCollabClient {
       this.collaborators = collaborators;
       this.onCollaboratorsChange?.(collaborators);
 
+      // Authoritative replacement (e.g. restore from backup/file) discards divergent local state
+      if (parsed.replace === true) {
+        this.clearSceneBatchTimer();
+        this.versionTracker.applyServerSnapshotBaseline(serverElements);
+        this.onRemoteSceneApplied(serverElements, collaborators);
+        return;
+      }
+
       const localElements = this.getLocalElements();
       const merged = mergeSceneElements(
         localElements,
@@ -605,6 +613,25 @@ export class BoardCollabClient {
       const offlinePending = this.versionTracker.getChangedElements(merged);
       if (offlinePending.length > 0) {
         this.queueSceneUpdate(merged);
+      }
+      return;
+    }
+
+    if (parsed.type === "collaborators") {
+      const nextCollaborators = Array.isArray(parsed.collaborators) ? parsed.collaborators : [];
+      this.collaborators = nextCollaborators;
+      this.onCollaboratorsChange?.([...nextCollaborators]);
+
+      const activeIds = new Set(nextCollaborators.map((c) => c.client_id));
+      let cursorRemoved = false;
+      for (const cursor of this.cursorInterpolator.getSnapshot()) {
+        if (!activeIds.has(cursor.clientId)) {
+          this.cursorInterpolator.removeCollaborator(cursor.clientId);
+          cursorRemoved = true;
+        }
+      }
+      if (cursorRemoved) {
+        this.onRemoteCursorsChange?.(this.cursorInterpolator.getSnapshot());
       }
       return;
     }

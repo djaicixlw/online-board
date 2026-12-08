@@ -125,14 +125,13 @@ export function saveNickname(rawNick: string, storage?: StorageLike): string {
 }
 
 /**
- * Returns a persistent random client_id for the current browser tab/profile.
+ * Returns a unique per-tab client_id (kept in memory rather than sessionStorage so
+ * duplicating a browser tab never produces two tabs with identical client_id).
  */
 export function getOrCreateClientId(storage?: StorageLike): string {
-  const targetStorage =
-    storage ?? (typeof window !== "undefined" ? window.sessionStorage : undefined);
-  if (targetStorage) {
+  if (storage) {
     try {
-      const existing = targetStorage.getItem(CLIENT_ID_STORAGE_KEY);
+      const existing = storage.getItem(CLIENT_ID_STORAGE_KEY);
       if (existing && existing.trim().length > 0 && existing.length <= 64) {
         return existing.trim();
       }
@@ -146,9 +145,9 @@ export function getOrCreateClientId(storage?: StorageLike): string {
       ? crypto.randomUUID()
       : `client-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-  if (targetStorage) {
+  if (storage) {
     try {
-      targetStorage.setItem(CLIENT_ID_STORAGE_KEY, generated);
+      storage.setItem(CLIENT_ID_STORAGE_KEY, generated);
     } catch {
       // Ignore storage write error
     }

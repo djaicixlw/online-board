@@ -174,21 +174,47 @@ export async function compressImageFile(file: File | Blob): Promise<CompressedIm
   }
 }
 
-// In-memory session set of already uploaded file IDs (prevents duplicate uploads in one session)
-const sessionUploadedFileIds = new Set<string>();
-const inFlightUploads = new Set<string>();
+// Per-board in-memory tracking of uploaded and in-flight file IDs so uploading a file on
+// Board A never suppresses uploading the same SHA-1 file to Board B.
+const uploadedByBoard = new Map<string, Set<string>>();
+const inFlightByBoard = new Map<string, Set<string>>();
 
-export function markFileUploaded(fileId: string): void {
-  sessionUploadedFileIds.add(fileId);
+function getOrCreateBoardSet(map: Map<string, Set<string>>, boardId: string): Set<string> {
+  let set = map.get(boardId);
+  if (!set) {
+    set = new Set<string>();
+    map.set(boardId, set);
+  }
+  return set;
 }
 
-export function isFileUploaded(fileId: string): boolean {
-  return sessionUploadedFileIds.has(fileId) || inFlightUploads.has(fileId);
+export function markFileUploaded(fileId: string, boardId = "__default__"): void {
+  getOrCreateBoardSet(uploadedByBoard, boardId).add(fileId);
+}
+
+export function isFileUploaded(fileId: string, boardId?: string): boolean {
+  if (boardId !== undefined) {
+    return (
+      (uploadedByBoard.get(boardId)?.has(fileId) ?? false) ||
+      (inFlightByBoard.get(boardId)?.has(fileId) ?? false)
+    );
+  }
+  for (const set of uploadedByBoard.values()) {
+    if (set.has(fileId)) {
+      return true;
+    }
+  }
+  for (const set of inFlightByBoard.values()) {
+    if (set.has(fileId)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function clearUploadedFilesForTesting(): void {
-  sessionUploadedFileIds.clear();
-  inFlightUploads.clear();
+  uploadedByBoard.clear();
+  inFlightByBoard.clear();
 }
 
 /**
@@ -201,14 +227,14 @@ export async function uploadBoardFile(
   arrayBuffer: ArrayBuffer,
   onQuotaExceeded?: () => void,
 ): Promise<boolean> {
-  if (sessionUploadedFileIds.has(fileId)) {
-    return true;
-  }
-  if (inFlightUploads.has(fileId)) {
+  const uploadedSet = getOrCreateBoardSet(uploadedByBoard, boardId);
+  const inFlightSet = getOrCreateBoardSet(inFlightByBoard, boardId);
+
+  if (uploadedSet.has(fileId) || inFlightSet.has(fileId)) {
     return true;
   }
 
-  inFlightUploads.add(fileId);
+  inFlightSet.add(fileId);
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -221,7 +247,7 @@ export async function uploadBoardFile(
         });
 
         if (res.ok) {
-          sessionUploadedFileIds.add(fileId);
+          uploadedSet.add(fileId);
           return true;
         }
 
@@ -249,7 +275,7 @@ export async function uploadBoardFile(
     }
     return false;
   } finally {
-    inFlightUploads.delete(fileId);
+    inFlightSet.delete(fileId);
   }
 }
 

@@ -749,4 +749,69 @@ describe("Task T1, T2.5, T2.5b & T2.5c: Board Room Durable Object, Pilot Access 
     expect(metrics.lastFlushRowsWritten).toBe(1);
     expect(metrics.totalRowsWritten).toBe(5);
   });
+
+  it("broadcasts collaborators on hello and updates collaborators + stops Follow Mode when leader disconnects", async () => {
+    const harness = createBoardTestHarness(Board);
+    const leader = await connectClient(harness, VALID_BOARD_ID, "Преподаватель");
+    await leader.board.webSocketMessage(
+      leader.serverSocket,
+      JSON.stringify({ type: "hello", client_id: "c-lead", nick: "Преподаватель" }),
+    );
+    leader.clientSocket.sentMessages.length = 0;
+
+    // Follower joins -> leader must immediately receive updated collaborators without cursor movement
+    const follower = await connectClient(harness, VALID_BOARD_ID, "Ученик");
+    await follower.board.webSocketMessage(
+      follower.serverSocket,
+      JSON.stringify({ type: "hello", client_id: "c-follow", nick: "Ученик" }),
+    );
+
+    const collabMsgsToLeader = leader.clientSocket.sentMessages
+      .map((s) => JSON.parse(s) as { type: string; collaborators?: Array<{ client_id: string }> })
+      .filter((m) => m.type === "collaborators");
+    expect(collabMsgsToLeader.length).toBe(1);
+    expect(collabMsgsToLeader[0]?.collaborators?.map((c) => c.client_id)).toEqual([
+      "c-lead",
+      "c-follow",
+    ]);
+
+    // Leader starts Follow Mode
+    follower.clientSocket.sentMessages.length = 0;
+    await leader.board.webSocketMessage(
+      leader.serverSocket,
+      JSON.stringify({
+        type: "viewport_sync",
+        active: true,
+        scrollX: 100,
+        scrollY: 200,
+        zoom: 1.5,
+      }),
+    );
+    expect(
+      follower.clientSocket.sentMessages.some((s) => {
+        const m = JSON.parse(s) as { type: string; active?: boolean };
+        return m.type === "viewport_sync" && m.active === true;
+      }),
+    ).toBe(true);
+
+    // Leader closes tab -> follower receives updated collaborators list (1 user) AND viewport_sync active:false
+    follower.clientSocket.sentMessages.length = 0;
+    await leader.board.webSocketClose(leader.serverSocket, 1000, "tab_closed", true);
+
+    const msgsToFollower = follower.clientSocket.sentMessages.map(
+      (s) =>
+        JSON.parse(s) as {
+          type: string;
+          collaborators?: Array<{ client_id: string }>;
+          active?: boolean;
+        },
+    );
+    const collabAfterLeave = msgsToFollower.find((m) => m.type === "collaborators");
+    expect(collabAfterLeave?.collaborators?.map((c) => c.client_id)).toEqual(["c-follow"]);
+
+    const followStopAfterLeave = msgsToFollower.find(
+      (m) => m.type === "viewport_sync" && m.active === false,
+    );
+    expect(followStopAfterLeave).toBeDefined();
+  });
 });

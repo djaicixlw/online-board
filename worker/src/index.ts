@@ -614,6 +614,7 @@ async function handleApiRequest(
           : null;
 
       let snapshotElements: unknown[] | null = null;
+      let snapshotFiles: unknown[] | null = null;
       if (fromBoardId) {
         const sourceBoard = await env.DB.prepare(
           "SELECT id FROM boards WHERE id = ?1 AND teacher_id = ?2 AND deleted_at IS NULL LIMIT 1",
@@ -627,13 +628,19 @@ async function handleApiRequest(
           );
         }
 
-        // Export state from source DO
+        // Export state and image files from source DO
         const sourceStub = env.BOARD.get(env.BOARD.idFromName(fromBoardId));
         const exportRes = await sourceStub.fetch("http://do/internal/export");
         if (exportRes.ok) {
-          const exportData = (await exportRes.json()) as { elements?: unknown[] };
+          const exportData = (await exportRes.json()) as {
+            elements?: unknown[];
+            files?: unknown[];
+          };
           if (Array.isArray(exportData.elements)) {
             snapshotElements = exportData.elements;
+          }
+          if (Array.isArray(exportData.files)) {
+            snapshotFiles = exportData.files;
           }
         }
       }
@@ -641,13 +648,16 @@ async function handleApiRequest(
       const boardId = generateId(22);
       const now = Date.now();
 
-      // If cloning, import elements into target DO
+      // If cloning, import elements and associated image files into target DO
       if (snapshotElements) {
         const targetStub = env.BOARD.get(env.BOARD.idFromName(boardId));
         await targetStub.fetch("http://do/internal/import", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ elements: snapshotElements }),
+          body: JSON.stringify({
+            elements: snapshotElements,
+            ...(snapshotFiles && snapshotFiles.length > 0 ? { files: snapshotFiles } : {}),
+          }),
         });
       }
 

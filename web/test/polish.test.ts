@@ -3,6 +3,7 @@ import {
   BoardCollabClient,
   ImageDownloadManager,
   mergeSceneElements,
+  protectImagesFromEraser,
   type ExcalidrawElementLike,
   type WebSocketLike,
 } from "../src/collab/index.js";
@@ -265,6 +266,134 @@ describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency
         zoom: 1.5,
       }),
     );
+
+    client.disconnect();
+  });
+
+  it("protectImagesFromEraser protects live images without resurrecting previously deleted image tombstones", () => {
+    const liveImg: ExcalidrawElementLike = {
+      id: "img-live",
+      type: "image",
+      version: 2,
+      versionNonce: 10,
+      isDeleted: false,
+      opacity: 100,
+    };
+    const oldDeletedImg: ExcalidrawElementLike = {
+      id: "img-old-deleted",
+      type: "image",
+      version: 4,
+      versionNonce: 20,
+      isDeleted: true,
+      opacity: 100,
+    };
+
+    const prevElements = [liveImg, oldDeletedImg];
+    const nextAfterEraser: ExcalidrawElementLike[] = [
+      { ...liveImg, isDeleted: true },
+      oldDeletedImg,
+    ];
+
+    const res = protectImagesFromEraser(prevElements, nextAfterEraser, "eraser");
+    expect(res.restoredAny).toBe(true);
+    const liveOut = res.elements.find((e) => e.id === "img-live");
+    const oldOut = res.elements.find((e) => e.id === "img-old-deleted");
+    expect(liveOut?.isDeleted).toBe(false);
+    expect(liveOut?.version).toBeGreaterThan(liveImg.version);
+    expect(oldOut?.isDeleted).toBe(true);
+    expect(oldOut?.version).toBe(oldDeletedImg.version);
+
+    // When only oldDeletedImg is present (never resurrected again)
+    const resOnlyTombstone = protectImagesFromEraser([oldDeletedImg], [oldDeletedImg], "eraser");
+    expect(resOnlyTombstone.restoredAny).toBe(false);
+    expect(resOnlyTombstone.elements[0]?.isDeleted).toBe(true);
+  });
+
+  it("BoardCollabClient handles replace snapshots and collaborators removal", () => {
+    let wsInstance: FakeSocket | null = null;
+    interface FakeSocket extends WebSocketLike {
+      url: string;
+      sent: string[];
+      onmessage: ((ev: { data: string }) => void) | null;
+      onopen: ((ev: unknown) => void) | null;
+    }
+
+    let localElements: ExcalidrawElementLike[] = [
+      { id: "local-extra", type: "rectangle", version: 5, versionNonce: 1 },
+    ];
+    let cursorsSnapshotLen = -1;
+    let collabsLen = -1;
+
+    const client = new BoardCollabClient({
+      boardId: "TestBoard1234567890123",
+      clientId: "client-1",
+      nick: "Teacher",
+      createWebSocket: (url) => {
+        const ws: FakeSocket = {
+          url,
+          readyState: 1,
+          onopen: null,
+          onmessage: null,
+          onclose: null,
+          onerror: null,
+          sent: [],
+          send: (d: string) => ws.sent.push(d),
+          close: vi.fn(),
+        };
+        wsInstance = ws;
+        return ws;
+      },
+      getLocalElements: () => localElements,
+      onRemoteSceneApplied: (els) => {
+        localElements = els;
+      },
+      onCollaboratorsChange: (c) => {
+        collabsLen = c.length;
+      },
+      onRemoteCursorsChange: (cur) => {
+        cursorsSnapshotLen = cur.length;
+      },
+    });
+
+    client.connect();
+    const ws = wsInstance as unknown as FakeSocket;
+    ws.onopen?.({});
+    ws.sent.length = 0;
+
+    // Peer cursor arrives
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: "cursor",
+        client_id: "peer-2",
+        nick: "Student",
+        x: 50,
+        y: 60,
+      }),
+    });
+    expect(collabsLen).toBe(1);
+    expect(cursorsSnapshotLen).toBe(1);
+
+    // Server broadcasts collaborators without peer-2 -> cursor must also be removed
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: "collaborators",
+        collaborators: [{ client_id: "client-1", nick: "Teacher" }],
+      }),
+    });
+    expect(collabsLen).toBe(1);
+    expect(cursorsSnapshotLen).toBe(0);
+
+    // Server sends authoritative replace:true snapshot -> local-extra must be replaced, not re-uploaded
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: "snapshot",
+        replace: true,
+        elements: [{ id: "restored-1", type: "text", version: 10, versionNonce: 2 }],
+        collaborators: [{ client_id: "client-1", nick: "Teacher" }],
+      }),
+    });
+    expect(localElements.map((e) => e.id)).toEqual(["restored-1"]);
+    expect(ws.sent.some((s) => s.includes("scene_update"))).toBe(false);
 
     client.disconnect();
   });

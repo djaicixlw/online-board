@@ -313,7 +313,10 @@ export class MockSqlStorage {
       };
     }
 
-    if (upper.startsWith("SELECT CHUNK_IDX, DATA FROM SNAPSHOT")) {
+    if (
+      upper.startsWith("SELECT CHUNK_IDX, DATA FROM SNAPSHOT") &&
+      !upper.includes("SNAPSHOT_BACKUP")
+    ) {
       const sortedKeys = Array.from(this.snapshotTable.keys()).sort((a, b) => a - b);
       const rows = sortedKeys.map((chunk_idx) => ({
         chunk_idx,

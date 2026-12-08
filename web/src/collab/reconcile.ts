@@ -18,6 +18,49 @@ export function isValidFiniteElement(el: unknown): el is ExcalidrawElementLike {
 }
 
 /**
+ * Protects live image elements from being erased by the Excalidraw eraser tool,
+ * while strictly avoiding resurrection of previously deleted image tombstones.
+ */
+export function protectImagesFromEraser(
+  prevElements: readonly ExcalidrawElementLike[],
+  nextElements: readonly ExcalidrawElementLike[],
+  activeToolType: string | undefined,
+): { elements: readonly ExcalidrawElementLike[]; restoredAny: boolean } {
+  if (activeToolType !== "eraser") {
+    return { elements: nextElements, restoredAny: false };
+  }
+
+  const previouslyDeletedImageIds = new Set<string>();
+  for (const prevEl of prevElements) {
+    if (prevEl.type === "image" && prevEl.isDeleted === true) {
+      previouslyDeletedImageIds.add(prevEl.id);
+    }
+  }
+
+  let restoredAny = false;
+  const nowMs = Date.now();
+  const protectedElements = nextElements.map((el) => {
+    if (el.type === "image" && el.isDeleted === true && !previouslyDeletedImageIds.has(el.id)) {
+      restoredAny = true;
+      return {
+        ...el,
+        isDeleted: false,
+        opacity: typeof el.opacity === "number" ? el.opacity : 100,
+        version: el.version + 1,
+        versionNonce: Math.floor(Math.random() * 2147483647),
+        updated: nowMs,
+      };
+    }
+    return el;
+  });
+
+  return {
+    elements: restoredAny ? protectedElements : nextElements,
+    restoredAny,
+  };
+}
+
+/**
  * Determines whether `incoming` should replace `existing` according to Excalidraw's
  * conflict resolution rules (`packages/excalidraw/data/reconcile.ts`):
  * - Higher `version` wins.

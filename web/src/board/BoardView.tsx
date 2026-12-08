@@ -16,10 +16,12 @@ import {
   ImageDownloadManager,
   isFileUploaded,
   loadSavedNickname,
+  markFileUploaded,
   MAX_EXCALIDRAW_FILE_BYTES,
   mergeSceneElements,
   parseExcalidrawDocument,
   pickCollaboratorColor,
+  protectImagesFromEraser,
   sanitizeNickname,
   saveNickname,
   serializeExcalidrawDocument,
@@ -34,7 +36,11 @@ import {
   type ViewportSyncMessage,
 } from "../collab/index.js";
 import { RU_LOCALE_CODE, RU_STRINGS } from "../i18n/ru.js";
-import { normalizePointerKind, shouldSuppressTouchOrPalmDrawing } from "../input/pen-guard.js";
+import {
+  isExcalidrawUiTarget,
+  normalizePointerKind,
+  shouldSuppressTouchOrPalmDrawing,
+} from "../input/pen-guard.js";
 
 interface ExcalidrawImperativeAPILike {
   updateScene: (sceneData: {
@@ -139,14 +145,32 @@ export default function BoardView({ boardId }: { boardId: string }) {
   const [followingLeader, setFollowingLeader] = useState<{ leaderId: string; nick: string } | null>(
     null,
   );
+  const followingLeaderRef = useRef<{ leaderId: string; nick: string } | null>(null);
+  followingLeaderRef.current = followingLeader;
   const [isDetached, setIsDetached] = useState<boolean>(false);
   const isDetachedRef = useRef<boolean>(false);
   isDetachedRef.current = isDetached;
 
+  const [viewport, setViewport] = useState<{ scrollX: number; scrollY: number; zoom: number }>({
+    scrollX: 0,
+    scrollY: 0,
+    zoom: 1,
+  });
+  const [containerSize, setContainerSize] = useState<{ width: number; height: number }>({
+    width: typeof window !== "undefined" ? window.innerWidth : 1200,
+    height: typeof window !== "undefined" ? Math.max(200, window.innerHeight - 44) : 756,
+  });
+
   const [isCollabDropdownOpen, setIsCollabDropdownOpen] = useState<boolean>(false);
   const previousEditingTextIdRef = useRef<string | null>(null);
   const lastViewportBroadcastRef = useRef<number>(0);
+  const lastBroadcastViewportRef = useRef<{
+    scrollX: number;
+    scrollY: number;
+    zoom: number;
+  } | null>(null);
   const isApplyingFollowerSyncRef = useRef<boolean>(false);
+  const followerSyncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const excalidrawApiRef = useRef<ExcalidrawImperativeAPILike | null>(null);
   const latestElementsRef = useRef<readonly ExcalidrawElementLike[]>([]);
@@ -163,82 +187,129 @@ export default function BoardView({ boardId }: { boardId: string }) {
   const downloadManagerRef = useRef<ImageDownloadManager | null>(null);
   const activePointerKindRef = useRef<PointerKind>("mouse");
   const isApplyingRemoteRef = useRef<boolean>(false);
+  const applyRemoteSeqRef = useRef<number>(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handleJumpToUser = useCallback((targetX: number, targetY: number) => {
+  const syncViewportState = useCallback(
+    (nextScrollX: number, nextScrollY: number, nextZoom: number) => {
+      setViewport((prev) => {
+        if (
+          Math.abs(prev.scrollX - nextScrollX) < 0.01 &&
+          Math.abs(prev.scrollY - nextScrollY) < 0.01 &&
+          Math.abs(prev.zoom - nextZoom) < 0.0001
+        ) {
+          return prev;
+        }
+        return { scrollX: nextScrollX, scrollY: nextScrollY, zoom: nextZoom };
+      });
+    },
+    [],
+  );
+
+  const updateContainerSize = useCallback(() => {
     const container = document.querySelector(".board-canvas-container");
-    const rect = container?.getBoundingClientRect();
-    const width = rect?.width ?? window.innerWidth;
-    const height = rect?.height ?? window.innerHeight;
-    const appState = latestAppStateRef.current;
-    const zoomObj = appState.zoom as { value?: number } | undefined;
-    const curZoom =
-      zoomObj && typeof zoomObj.value === "number" && zoomObj.value > 0 ? zoomObj.value : 1;
-
-    const newScrollX = width / 2 / curZoom - targetX;
-    const newScrollY = height / 2 / curZoom - targetY;
-
-    excalidrawApiRef.current?.updateScene({
-      appState: {
-        scrollX: newScrollX,
-        scrollY: newScrollY,
-      },
-    });
-    latestAppStateRef.current = {
-      ...latestAppStateRef.current,
-      scrollX: newScrollX,
-      scrollY: newScrollY,
-    };
+    if (container) {
+      const w = container.clientWidth || window.innerWidth;
+      const h = container.clientHeight || Math.max(200, window.innerHeight - 44);
+      setContainerSize((prev) =>
+        prev.width === w && prev.height === h ? prev : { width: w, height: h },
+      );
+    }
   }, []);
 
-  const handleRemoteViewportSync = useCallback((msg: ViewportSyncMessage) => {
-    if (isLeadingRef.current) {
-      return;
-    }
-    if (msg.active && msg.leader_id && msg.nick) {
-      const leaderId = msg.leader_id;
-      const leaderNick = msg.nick;
-      setFollowingLeader((prev) => {
-        if (!prev || prev.leaderId !== leaderId) {
-          setIsDetached(false);
-          return { leaderId, nick: leaderNick };
-        }
-        return prev;
-      });
+  useEffect(() => {
+    updateContainerSize();
+    window.addEventListener("resize", updateContainerSize);
+    return () => window.removeEventListener("resize", updateContainerSize);
+  }, [updateContainerSize]);
 
-      if (!isDetachedRef.current) {
-        isApplyingFollowerSyncRef.current = true;
-        try {
+  const handleJumpToUser = useCallback(
+    (targetX: number, targetY: number) => {
+      const container = document.querySelector(".board-canvas-container");
+      const rect = container?.getBoundingClientRect();
+      const width = rect?.width ?? window.innerWidth;
+      const height = rect?.height ?? window.innerHeight;
+      const appState = excalidrawApiRef.current?.getAppState?.() ?? latestAppStateRef.current;
+      const zoomObj = appState.zoom as { value?: number } | undefined;
+      const curZoom =
+        zoomObj && typeof zoomObj.value === "number" && zoomObj.value > 0 ? zoomObj.value : 1;
+
+      const newScrollX = width / 2 / curZoom - targetX;
+      const newScrollY = height / 2 / curZoom - targetY;
+
+      excalidrawApiRef.current?.updateScene({
+        appState: {
+          scrollX: newScrollX,
+          scrollY: newScrollY,
+        },
+      });
+      latestAppStateRef.current = {
+        ...latestAppStateRef.current,
+        scrollX: newScrollX,
+        scrollY: newScrollY,
+      };
+      syncViewportState(newScrollX, newScrollY, curZoom);
+    },
+    [syncViewportState],
+  );
+
+  const handleRemoteViewportSync = useCallback(
+    (msg: ViewportSyncMessage) => {
+      if (isLeadingRef.current) {
+        return;
+      }
+      if (msg.active && msg.leader_id && msg.nick) {
+        const leaderId = msg.leader_id;
+        const leaderNick = msg.nick;
+        setFollowingLeader((prev) => {
+          if (!prev || prev.leaderId !== leaderId) {
+            setIsDetached(false);
+            return { leaderId, nick: leaderNick };
+          }
+          return prev;
+        });
+
+        if (!isDetachedRef.current) {
+          const nextScrollX = typeof msg.scrollX === "number" ? msg.scrollX : 0;
+          const nextScrollY = typeof msg.scrollY === "number" ? msg.scrollY : 0;
+          const nextZoom = typeof msg.zoom === "number" && msg.zoom > 0 ? msg.zoom : 1;
+
+          isApplyingFollowerSyncRef.current = true;
+          if (followerSyncTimeoutRef.current !== null) {
+            clearTimeout(followerSyncTimeoutRef.current);
+          }
           excalidrawApiRef.current?.updateScene({
             appState: {
-              scrollX: msg.scrollX,
-              scrollY: msg.scrollY,
-              zoom: { value: msg.zoom },
+              scrollX: nextScrollX,
+              scrollY: nextScrollY,
+              zoom: { value: nextZoom },
             },
           });
           latestAppStateRef.current = {
             ...latestAppStateRef.current,
-            scrollX: msg.scrollX,
-            scrollY: msg.scrollY,
-            zoom: { value: msg.zoom },
+            scrollX: nextScrollX,
+            scrollY: nextScrollY,
+            zoom: { value: nextZoom },
           };
-        } finally {
-          setTimeout(() => {
+          syncViewportState(nextScrollX, nextScrollY, nextZoom);
+          followerSyncTimeoutRef.current = setTimeout(() => {
+            followerSyncTimeoutRef.current = null;
             isApplyingFollowerSyncRef.current = false;
-          }, 50);
+          }, 150);
         }
+      } else if (msg.leader_id) {
+        const leaderId = msg.leader_id;
+        setFollowingLeader((prev) => {
+          if (prev && prev.leaderId === leaderId) {
+            setIsDetached(false);
+            return null;
+          }
+          return prev;
+        });
       }
-    } else if (msg.leader_id) {
-      const leaderId = msg.leader_id;
-      setFollowingLeader((prev) => {
-        if (prev && prev.leaderId === leaderId) {
-          setIsDetached(false);
-          return null;
-        }
-        return prev;
-      });
-    }
-  }, []);
+    },
+    [syncViewportState],
+  );
 
   const applyRemoteScene = useCallback(
     (mergedElements: ExcalidrawElementLike[], nextCollaborators?: CollaboratorInfo[]) => {
@@ -262,9 +333,11 @@ export default function BoardView({ boardId }: { boardId: string }) {
         }
         return;
       }
+
+      const seq = ++applyRemoteSeqRef.current;
       isApplyingRemoteRef.current = true;
       try {
-        // T5 Part B: Preserve local in-progress text editing element during remote patch application without artificial version bumps
+        // Preserve local in-progress text editing element during remote patch application
         const currentAppState = api.getAppState?.();
         const editing = currentAppState?.editingTextElement as
           (ExcalidrawElementLike & { text?: string; originalText?: string }) | null | undefined;
@@ -300,11 +373,22 @@ export default function BoardView({ boardId }: { boardId: string }) {
           updatePayload.captureUpdate = (CaptureUpdateAction as { NEVER: unknown }).NEVER;
         }
         api.updateScene(updatePayload);
+
+        // Immediately sync tracker with post-updateScene elements (including Excalidraw fractional indices)
+        // so Excalidraw's async onChange never echoes remote elements back to peers.
+        const postUpdateElements = api.getSceneElementsIncludingDeleted?.() ?? finalElements;
+        latestElementsRef.current = postUpdateElements;
+        collabClientRef.current?.versionTracker.markSynced(postUpdateElements);
+
         if (nextCollaborators) {
           setCollaborators(nextCollaborators);
         }
       } finally {
-        isApplyingRemoteRef.current = false;
+        queueMicrotask(() => {
+          if (applyRemoteSeqRef.current === seq) {
+            isApplyingRemoteRef.current = false;
+          }
+        });
       }
 
       // T4: Identify remote image elements that are not yet loaded in Excalidraw
@@ -331,10 +415,36 @@ export default function BoardView({ boardId }: { boardId: string }) {
     }
 
     downloadManagerRef.current = new ImageDownloadManager(boardId, (file) => {
+      // Mark downloaded file as uploaded for THIS board so Excalidraw's addFiles/onChange
+      // never re-PUTs the remote file back to the server.
+      markFileUploaded(file.id, boardId);
       const api = excalidrawApiRef.current;
       if (api) {
-        api.addFiles?.([file]);
-        api.updateScene({ elements: api.getSceneElementsIncludingDeleted() });
+        const seq = ++applyRemoteSeqRef.current;
+        isApplyingRemoteRef.current = true;
+        try {
+          api.addFiles?.([file]);
+          const redrawPayload: {
+            elements: readonly ExcalidrawElementLike[];
+            captureUpdate?: unknown;
+          } = {
+            elements: api.getSceneElementsIncludingDeleted(),
+          };
+          if (
+            CaptureUpdateAction &&
+            typeof CaptureUpdateAction === "object" &&
+            "NEVER" in CaptureUpdateAction
+          ) {
+            redrawPayload.captureUpdate = (CaptureUpdateAction as { NEVER: unknown }).NEVER;
+          }
+          api.updateScene(redrawPayload);
+        } finally {
+          queueMicrotask(() => {
+            if (applyRemoteSeqRef.current === seq) {
+              isApplyingRemoteRef.current = false;
+            }
+          });
+        }
       }
     });
 
@@ -442,13 +552,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
 
       const client = collabClientRef.current;
       if (client) {
-        const { cursors, changed, expiredClientIds } = client.cursorInterpolator.stepWithDiff(
-          dt,
-          Date.now(),
-        );
-        if (expiredClientIds.length > 0) {
-          client.removeExpiredCollaborators(expiredClientIds);
-        }
+        const { cursors, changed } = client.cursorInterpolator.stepWithDiff(dt, Date.now());
         if (changed) {
           setRemoteCursors(cursors);
         }
@@ -471,6 +575,22 @@ export default function BoardView({ boardId }: { boardId: string }) {
     const handleWheel = (e: WheelEvent) => {
       // If ctrl, meta, shift, or alt is already pressed, let Excalidraw's built-in handlers process it
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) {
+        return;
+      }
+      // Do not hijack wheel scrolling inside sidebars, dropdowns, modals, or UI overlays
+      if (isExcalidrawUiTarget(e.target)) {
+        return;
+      }
+      const targetEl = e.target as { closest?: (s: string) => unknown } | null;
+      if (
+        targetEl &&
+        typeof targetEl.closest === "function" &&
+        targetEl.closest(".sidebar, .Modal, .popover, .dropdown-menu, .excalidraw-modal-container")
+      ) {
+        return;
+      }
+      // Preserve pure horizontal trackpad pan gestures
+      if (e.deltaY === 0 && Math.abs(e.deltaX) > 0) {
         return;
       }
       // Re-dispatch as a synthetic WheelEvent with ctrlKey: true to invoke Excalidraw's built-in cursor-centric zoom
@@ -603,9 +723,10 @@ export default function BoardView({ boardId }: { boardId: string }) {
     const elements =
       excalidrawApiRef.current?.getSceneElementsIncludingDeleted() ?? latestElementsRef.current;
     const appState = excalidrawApiRef.current?.getAppState() ?? latestAppStateRef.current;
+    const files = excalidrawApiRef.current?.getFiles?.();
     const bg =
       typeof appState.viewBackgroundColor === "string" ? appState.viewBackgroundColor : "#ffffff";
-    const jsonContent = serializeExcalidrawDocument(elements, bg, window.location.origin);
+    const jsonContent = serializeExcalidrawDocument(elements, bg, window.location.origin, files);
     const blob = new Blob([jsonContent], {
       type: "application/json;charset=utf-8",
     });
@@ -634,6 +755,43 @@ export default function BoardView({ boardId }: { boardId: string }) {
       const imported = parseExcalidrawDocument(rawText);
       setBannerError(null);
 
+      // Add imported image files to Excalidraw and upload valid SHA-1 assets to board storage
+      if (imported.files && excalidrawApiRef.current) {
+        const filesToAdd: Array<{
+          id: string;
+          dataURL: string;
+          mimeType: string;
+          created: number;
+        }> = [];
+        for (const [fId, fObj] of Object.entries(imported.files)) {
+          filesToAdd.push({
+            id: fId,
+            dataURL: fObj.dataURL,
+            mimeType: fObj.mimeType,
+            created: fObj.created ?? Date.now(),
+          });
+          if (/^[0-9a-f]{40}$/.test(fId) && !isFileUploaded(fId, boardId)) {
+            try {
+              const imgBlob = dataUrlToBlob(fObj.dataURL);
+              imgBlob
+                .arrayBuffer()
+                .then((buf) => uploadBoardFile(boardId, fId, fObj.mimeType, buf))
+                .then((uploaded) => {
+                  if (uploaded) {
+                    collabClientRef.current?.sendFileUploaded(fId);
+                  }
+                })
+                .catch(() => {});
+            } catch {
+              // ignore malformed dataURL
+            }
+          }
+        }
+        if (filesToAdd.length > 0) {
+          excalidrawApiRef.current.addFiles?.(filesToAdd);
+        }
+      }
+
       // Bump imported element versions so they propagate to connected peers
       const nowMs = Date.now();
       const bumpedElements = imported.elements.map((el) => ({
@@ -642,9 +800,9 @@ export default function BoardView({ boardId }: { boardId: string }) {
         updated: nowMs,
       }));
       const merged = mergeSceneElements(
-        latestElementsRef.current,
+        excalidrawApiRef.current?.getSceneElementsIncludingDeleted?.() ?? latestElementsRef.current,
         bumpedElements,
-        latestAppStateRef.current,
+        excalidrawApiRef.current?.getAppState?.() ?? latestAppStateRef.current,
         wrappedReconcile,
       );
       latestElementsRef.current = merged;
@@ -722,7 +880,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
           },
         ]);
 
-        const currentAppState = latestAppStateRef.current || {};
+        const currentAppState = api.getAppState?.() ?? latestAppStateRef.current ?? {};
         const curScrollX =
           typeof currentAppState.scrollX === "number" ? currentAppState.scrollX : 0;
         const curScrollY =
@@ -731,16 +889,17 @@ export default function BoardView({ boardId }: { boardId: string }) {
         const curZoom =
           zoomObj && typeof zoomObj.value === "number" && zoomObj.value > 0 ? zoomObj.value : 1;
 
-        let posX = -curScrollX + 200;
-        let posY = -curScrollY + 200;
+        const container = document.querySelector(".board-canvas-container");
+        const rect = container?.getBoundingClientRect();
+        const viewW = rect?.width ?? window.innerWidth;
+        const viewH = rect?.height ?? Math.max(200, window.innerHeight - 44);
 
-        if (typeof clientX === "number" && typeof clientY === "number") {
-          const container = document.querySelector(".board-canvas-container");
-          const rect = container?.getBoundingClientRect();
-          if (rect) {
-            posX = (clientX - rect.left - curScrollX) / curZoom;
-            posY = (clientY - rect.top - curScrollY) / curZoom;
-          }
+        let posX = viewW / 2 / curZoom - curScrollX - width / 2;
+        let posY = viewH / 2 / curZoom - curScrollY - height / 2;
+
+        if (typeof clientX === "number" && typeof clientY === "number" && rect) {
+          posX = (clientX - rect.left) / curZoom - curScrollX - width / 2;
+          posY = (clientY - rect.top) / curZoom - curScrollY - height / 2;
         }
 
         const rawImage = {
@@ -779,7 +938,9 @@ export default function BoardView({ boardId }: { boardId: string }) {
           null,
         );
         const imageElement = restoredList[0] as unknown as ExcalidrawElementLike;
-        const current = (latestElementsRef.current || []) as ExcalidrawElementLike[];
+        const current = (api.getSceneElementsIncludingDeleted?.() ??
+          latestElementsRef.current ??
+          []) as ExcalidrawElementLike[];
         const nextElements = [...current, imageElement];
 
         latestElementsRef.current = nextElements;
@@ -861,12 +1022,64 @@ export default function BoardView({ boardId }: { boardId: string }) {
 
   const activeErrorText = persistentBoardError ?? bannerError;
 
-  const appState = latestAppStateRef.current;
-  const scrollX = typeof appState.scrollX === "number" ? appState.scrollX : 0;
-  const scrollY = typeof appState.scrollY === "number" ? appState.scrollY : 0;
-  const zoomObj = appState.zoom as { value?: number } | undefined;
-  const zoomValue =
-    zoomObj && typeof zoomObj.value === "number" && zoomObj.value > 0 ? zoomObj.value : 1;
+  const { scrollX, scrollY, zoom: zoomValue } = viewport;
+
+  const handleExcalidrawApi = useCallback((api: unknown) => {
+    const typedApi = api as ExcalidrawImperativeAPILike;
+    excalidrawApiRef.current = typedApi;
+
+    const seq = ++applyRemoteSeqRef.current;
+    isApplyingRemoteRef.current = true;
+    try {
+      // T5.1: Smooth free drawing with smart object snapping (no rigid grid snap)
+      typedApi.updateScene({
+        appState: {
+          gridModeEnabled: false,
+          objectsSnapModeEnabled: true,
+          viewBackgroundColor: "transparent",
+        },
+        ...(CaptureUpdateAction && "NEVER" in CaptureUpdateAction
+          ? { captureUpdate: (CaptureUpdateAction as { NEVER: unknown }).NEVER }
+          : {}),
+      });
+
+      if (latestElementsRef.current && latestElementsRef.current.length > 0) {
+        const safeElements = restoreElements(
+          latestElementsRef.current as unknown as Parameters<typeof restoreElements>[0],
+          null,
+        );
+        typedApi.updateScene({
+          elements: safeElements,
+          ...(CaptureUpdateAction && "NEVER" in CaptureUpdateAction
+            ? { captureUpdate: (CaptureUpdateAction as { NEVER: unknown }).NEVER }
+            : {}),
+        });
+        const applied = typedApi.getSceneElementsIncludingDeleted?.() ?? safeElements;
+        latestElementsRef.current = applied;
+        collabClientRef.current?.versionTracker.markSynced(applied);
+
+        // Check for image elements needing download on initial mount
+        const existingFiles = typedApi.getFiles?.() || {};
+        const needed: string[] = [];
+        for (const el of safeElements) {
+          if (!el.isDeleted && el.type === "image" && typeof el.fileId === "string" && el.fileId) {
+            if (!existingFiles[el.fileId]) {
+              needed.push(el.fileId);
+            }
+          }
+        }
+        if (needed.length > 0) {
+          downloadManagerRef.current?.requestFiles(needed);
+        }
+      }
+    } finally {
+      queueMicrotask(() => {
+        if (applyRemoteSeqRef.current === seq) {
+          isApplyingRemoteRef.current = false;
+        }
+      });
+    }
+  }, []);
 
   return (
     <main
@@ -941,9 +1154,18 @@ export default function BoardView({ boardId }: { boardId: string }) {
             onClick={() => {
               const nextLeading = !isLeading;
               setIsLeading(nextLeading);
-              const sX = typeof scrollX === "number" ? scrollX : 0;
-              const sY = typeof scrollY === "number" ? scrollY : 0;
-              collabClientRef.current?.sendViewportSync(nextLeading, sX, sY, zoomValue);
+              const liveState =
+                excalidrawApiRef.current?.getAppState?.() ?? latestAppStateRef.current;
+              const sX = typeof liveState.scrollX === "number" ? liveState.scrollX : scrollX;
+              const sY = typeof liveState.scrollY === "number" ? liveState.scrollY : scrollY;
+              const zObj = liveState.zoom as { value?: number } | undefined;
+              const zVal =
+                zObj && typeof zObj.value === "number" && zObj.value > 0 ? zObj.value : zoomValue;
+              lastBroadcastViewportRef.current = nextLeading
+                ? { scrollX: sX, scrollY: sY, zoom: zVal }
+                : null;
+              lastViewportBroadcastRef.current = Date.now();
+              collabClientRef.current?.sendViewportSync(nextLeading, sX, sY, zVal);
             }}
             data-testid="follow-mode-toggle"
             title={isLeading ? RU_STRINGS.followModeToggleOff : RU_STRINGS.followModeToggleOn}
@@ -1107,8 +1329,8 @@ export default function BoardView({ boardId }: { boardId: string }) {
           {remoteCursors.map((cursor) => {
             const sX = (cursor.x + scrollX) * zoomValue;
             const sY = (cursor.y + scrollY) * zoomValue;
-            const w = typeof window !== "undefined" ? window.innerWidth : 1200;
-            const h = typeof window !== "undefined" ? window.innerHeight : 800;
+            const w = containerSize.width;
+            const h = containerSize.height;
             const padding = 40;
 
             const isOffscreen = sX < 0 || sX > w || sY < 0 || sY > h;
@@ -1186,47 +1408,9 @@ export default function BoardView({ boardId }: { boardId: string }) {
         </div>
         <Excalidraw
           langCode={RU_LOCALE_CODE}
+          isCollaborating={true}
           generateIdForFile={handleGenerateIdForFile}
-          excalidrawAPI={(api: unknown) => {
-            const typedApi = api as ExcalidrawImperativeAPILike;
-            excalidrawApiRef.current = typedApi;
-
-            // T5.1: Smooth free drawing with smart object snapping (no rigid grid snap)
-            typedApi.updateScene({
-              appState: {
-                gridModeEnabled: false,
-                objectsSnapModeEnabled: true,
-                viewBackgroundColor: "transparent",
-              },
-            });
-
-            if (latestElementsRef.current && latestElementsRef.current.length > 0) {
-              const safeElements = restoreElements(
-                latestElementsRef.current as unknown as Parameters<typeof restoreElements>[0],
-                null,
-              );
-              typedApi.updateScene({ elements: safeElements });
-
-              // Check for image elements needing download on initial mount
-              const existingFiles = typedApi.getFiles?.() || {};
-              const needed: string[] = [];
-              for (const el of safeElements) {
-                if (
-                  !el.isDeleted &&
-                  el.type === "image" &&
-                  typeof el.fileId === "string" &&
-                  el.fileId
-                ) {
-                  if (!existingFiles[el.fileId]) {
-                    needed.push(el.fileId);
-                  }
-                }
-              }
-              if (needed.length > 0) {
-                downloadManagerRef.current?.requestFiles(needed);
-              }
-            }
-          }}
+          excalidrawAPI={handleExcalidrawApi}
           initialData={{
             appState: {
               exportEmbedScene: true,
@@ -1250,32 +1434,36 @@ export default function BoardView({ boardId }: { boardId: string }) {
           onChange={(elements, currentAppState, files) => {
             let typedElements = elements as unknown as readonly ExcalidrawElementLike[];
 
-            // T5 Part B: Protect images from eraser tool while allowing selection + Delete
+            // Protect live images from eraser tool without resurrecting previously deleted image tombstones
             const activeToolType = (
               currentAppState as { activeTool?: { type?: string } } | undefined
             )?.activeTool?.type;
-            if (activeToolType === "eraser") {
-              let hasErasedImage = false;
-              const protectedElements = typedElements.map((el) => {
-                if (el.type === "image" && el.isDeleted) {
-                  hasErasedImage = true;
-                  return {
-                    ...el,
-                    isDeleted: false,
-                    opacity: el.opacity ?? 100,
-                  };
-                }
-                return el;
-              });
-              if (hasErasedImage) {
-                typedElements = protectedElements;
+            const eraserResult = protectImagesFromEraser(
+              latestElementsRef.current,
+              typedElements,
+              activeToolType,
+            );
+            if (eraserResult.restoredAny) {
+              typedElements = eraserResult.elements;
+              const seq = ++applyRemoteSeqRef.current;
+              isApplyingRemoteRef.current = true;
+              try {
                 excalidrawApiRef.current?.updateScene({
-                  elements: protectedElements,
+                  elements: eraserResult.elements,
+                  ...(CaptureUpdateAction && "NEVER" in CaptureUpdateAction
+                    ? { captureUpdate: (CaptureUpdateAction as { NEVER: unknown }).NEVER }
+                    : {}),
+                });
+              } finally {
+                queueMicrotask(() => {
+                  if (applyRemoteSeqRef.current === seq) {
+                    isApplyingRemoteRef.current = false;
+                  }
                 });
               }
             }
 
-            // T5.1: Detect when user finishes editing text (blur/commit) and ensure immediate propagation
+            // Detect when user finishes editing text (blur/commit) and flush immediately
             const curEditing = (
               currentAppState as { editingTextElement?: { id?: string } } | undefined
             )?.editingTextElement;
@@ -1283,65 +1471,78 @@ export default function BoardView({ boardId }: { boardId: string }) {
             const wasEditingTextId = previousEditingTextIdRef.current;
             previousEditingTextIdRef.current = currentEditingTextId;
 
-            if (wasEditingTextId && !currentEditingTextId) {
-              typedElements = typedElements.map((el) => {
-                if (el.id === wasEditingTextId) {
-                  return {
-                    ...el,
-                    version: el.version + 1,
-                    versionNonce: Math.floor(Math.random() * 1000000),
-                    updated: Date.now(),
-                  };
-                }
-                return el;
-              });
-              latestElementsRef.current = typedElements;
+            if (wasEditingTextId && !currentEditingTextId && !isApplyingRemoteRef.current) {
               collabClientRef.current?.queueSceneUpdate(typedElements);
               collabClientRef.current?.flushSceneOnPointerRelease(typedElements);
             }
 
-            // T5.1: If follower manually moves or zooms the viewport, detach from the leader
-            if (followingLeader && !isDetachedRef.current && !isApplyingFollowerSyncRef.current) {
-              const curAppState = currentAppState as unknown as Record<string, unknown>;
+            const curAppState = currentAppState as unknown as Record<string, unknown>;
+            const nextScrollX = typeof curAppState.scrollX === "number" ? curAppState.scrollX : 0;
+            const nextScrollY = typeof curAppState.scrollY === "number" ? curAppState.scrollY : 0;
+            const zObj = curAppState.zoom as { value?: number } | undefined;
+            const nextZoom =
+              zObj && typeof zObj.value === "number" && zObj.value > 0 ? zObj.value : 1;
+
+            syncViewportState(nextScrollX, nextScrollY, nextZoom);
+
+            // If follower manually moves or zooms the viewport beyond sub-pixel jitter, detach from the leader
+            if (
+              followingLeaderRef.current &&
+              !isDetachedRef.current &&
+              !isApplyingFollowerSyncRef.current
+            ) {
               const prevAppState = latestAppStateRef.current;
+              const prevScrollX =
+                typeof prevAppState.scrollX === "number" ? prevAppState.scrollX : 0;
+              const prevScrollY =
+                typeof prevAppState.scrollY === "number" ? prevAppState.scrollY : 0;
+              const prevZObj = prevAppState.zoom as { value?: number } | undefined;
+              const prevZoom =
+                prevZObj && typeof prevZObj.value === "number" && prevZObj.value > 0
+                  ? prevZObj.value
+                  : 1;
               if (
-                curAppState.scrollX !== prevAppState.scrollX ||
-                curAppState.scrollY !== prevAppState.scrollY ||
-                (curAppState.zoom as { value?: number } | undefined)?.value !==
-                  (prevAppState.zoom as { value?: number } | undefined)?.value
+                Math.abs(nextScrollX - prevScrollX) > 1 ||
+                Math.abs(nextScrollY - prevScrollY) > 1 ||
+                Math.abs(nextZoom - prevZoom) > 0.01
               ) {
                 setIsDetached(true);
               }
             }
 
-            // T5.1: If current user is leading, broadcast viewport updates (~15 Hz)
+            // If current user is leading, broadcast viewport updates only when camera actually moved (<= 10 Hz)
             if (isLeadingRef.current) {
+              const prevSent = lastBroadcastViewportRef.current;
+              const cameraChanged =
+                !prevSent ||
+                Math.abs(nextScrollX - prevSent.scrollX) > 0.5 ||
+                Math.abs(nextScrollY - prevSent.scrollY) > 0.5 ||
+                Math.abs(nextZoom - prevSent.zoom) > 0.005;
               const nowMs = Date.now();
-              if (nowMs - lastViewportBroadcastRef.current >= 66) {
+              if (cameraChanged && nowMs - lastViewportBroadcastRef.current >= 100) {
                 lastViewportBroadcastRef.current = nowMs;
-                const curAppState = currentAppState as unknown as Record<string, unknown>;
-                const sX = typeof curAppState.scrollX === "number" ? curAppState.scrollX : 0;
-                const sY = typeof curAppState.scrollY === "number" ? curAppState.scrollY : 0;
-                const zObj = curAppState.zoom as { value?: number } | undefined;
-                const zVal =
-                  zObj && typeof zObj.value === "number" && zObj.value > 0 ? zObj.value : 1;
-                collabClientRef.current?.sendViewportSync(true, sX, sY, zVal);
+                lastBroadcastViewportRef.current = {
+                  scrollX: nextScrollX,
+                  scrollY: nextScrollY,
+                  zoom: nextZoom,
+                };
+                collabClientRef.current?.sendViewportSync(true, nextScrollX, nextScrollY, nextZoom);
               }
             }
 
             latestElementsRef.current = typedElements;
-            latestAppStateRef.current = currentAppState as unknown as Record<string, unknown>;
+            latestAppStateRef.current = curAppState;
             setSceneElementCount(typedElements.filter((el) => el.isDeleted !== true).length);
             if (!isApplyingRemoteRef.current) {
               collabClientRef.current?.queueSceneUpdate(typedElements);
             }
 
-            // T4: Upload any newly added files (e.g. from paste or drop)
+            // T4: Upload any newly added local files (not yet uploaded to this board)
             if (files) {
               for (const [fId, fileObj] of Object.entries(files)) {
                 if (
                   /^[0-9a-f]{40}$/.test(fId) &&
-                  !isFileUploaded(fId) &&
+                  !isFileUploaded(fId, boardId) &&
                   fileObj &&
                   typeof fileObj.dataURL === "string"
                 ) {

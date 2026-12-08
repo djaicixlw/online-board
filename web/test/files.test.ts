@@ -7,6 +7,7 @@ import {
   dataUrlToBlob,
   ImageDownloadManager,
   isFileUploaded,
+  markFileUploaded,
   MAX_IMAGE_FILE_BYTES,
   uploadBoardFile,
 } from "../src/collab/files.js";
@@ -145,5 +146,37 @@ describe("Task T4: Frontend Image Pipeline (web/src/collab/files.ts)", () => {
 
     expect(maxObservedActive).toBeLessThanOrEqual(4);
     expect(loadedFiles).toEqual(fileIds);
+  });
+
+  it("scopes uploaded file tracking per boardId so Board B still uploads the same SHA-1 file", async () => {
+    const boardA = "TestBoardA123456789012";
+    const boardB = "TestBoardB123456789012";
+    const fileId = "cccccccccccccccccccccccccccccccccccccccc";
+    const buf = new Uint8Array([7, 8, 9]).buffer;
+
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        urls.push(url);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }),
+    );
+
+    expect(await uploadBoardFile(boardA, fileId, "image/webp", buf)).toBe(true);
+    expect(isFileUploaded(fileId, boardA)).toBe(true);
+    expect(isFileUploaded(fileId, boardB)).toBe(false);
+
+    expect(await uploadBoardFile(boardB, fileId, "image/webp", buf)).toBe(true);
+    expect(isFileUploaded(fileId, boardB)).toBe(true);
+    expect(urls).toEqual([
+      `/api/boards/${boardA}/files/${fileId}`,
+      `/api/boards/${boardB}/files/${fileId}`,
+    ]);
+
+    const secondFileId = "dddddddddddddddddddddddddddddddddddddddd";
+    markFileUploaded(secondFileId, boardB);
+    expect(isFileUploaded(secondFileId, boardB)).toBe(true);
+    expect(isFileUploaded(secondFileId, boardA)).toBe(false);
   });
 });

@@ -195,10 +195,34 @@ describe("Cloudflare D1 & Teacher Cabinet (Task T3)", () => {
       versionNonce: 99999,
       isDeleted: false,
     };
+    const imgBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const digest = await crypto.subtle.digest("SHA-1", imgBytes);
+    const fileId = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    await sourceDo.fetch(`http://do/internal/files/${fileId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "image/png" },
+      body: imgBytes,
+    });
+    const imgElement = {
+      id: "elem-image-12345",
+      type: "image",
+      fileId,
+      x: 10,
+      y: 10,
+      width: 50,
+      height: 50,
+      version: 3,
+      versionNonce: 123,
+      isDeleted: false,
+    };
     await sourceDo.fetch("http://do/internal/import", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ elements: [testElement] }),
+      body: JSON.stringify({ elements: [testElement, imgElement] }),
     });
 
     // 3. Clone board via POST /api/boards with from_board_id
@@ -219,16 +243,21 @@ describe("Cloudflare D1 & Teacher Cabinet (Task T3)", () => {
     expect(cloneRes.status).toBe(201);
     const { board: clonedBoard } = (await cloneRes.json()) as { board: { id: string } };
 
-    // 4. Verify cloned board DO has the imported element with version reset to 1
+    // 4. Verify cloned board DO has the imported elements AND associated image file
     const clonedDo = env.BOARD.get(env.BOARD.idFromName(clonedBoard.id));
     const exportRes = await clonedDo.fetch("http://do/internal/export");
     expect(exportRes.status).toBe(200);
     const exportedData = (await exportRes.json()) as {
       elements: Array<{ id: string; version: number; x: number; y: number }>;
+      files?: Array<{ file_id: string }>;
     };
-    expect(exportedData.elements.length).toBe(1);
+    expect(exportedData.elements.length).toBe(2);
     expect(exportedData.elements[0]?.id).toBe("elem-rectangle-12345");
     expect(exportedData.elements[0]?.version).toBe(1);
+    expect(exportedData.files?.some((f) => f.file_id === fileId)).toBe(true);
+
+    const clonedFileRes = await clonedDo.fetch(`http://do/internal/files/${fileId}`);
+    expect(clonedFileRes.status).toBe(200);
   });
 
   it("WebSocket allowlist checks D1 and board deletion revokes sockets with code 1008", async () => {

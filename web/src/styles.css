@@ -35,13 +35,7 @@ body,
   touch-action: none;
 }
 
-/* Shift Excalidraw toolbar to the right, leaving left side (hamburger menu ☰ and properties) completely clear */
-.board-canvas-container .excalidraw .App-toolbar-container {
-  left: auto !important;
-  right: 24px !important;
-  transform: none !important;
-}
-
+/* Keep Excalidraw toolbar centered cleanly below top bar without overlapping controls */
 /* Ensure hamburger menu dropdown and popups stay above other panels */
 .board-canvas-container .excalidraw .main-menu,
 .board-canvas-container .excalidraw .dropdown-menu {
@@ -55,11 +49,18 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 0 16px;
   background: #ffffff;
   border-bottom: 1px solid #e2e8f0;
   z-index: 20;
   box-sizing: border-box;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.board-top-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .board-top-bar-left,
@@ -67,6 +68,7 @@ body,
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .board-status-pill {
@@ -295,22 +297,23 @@ body,
 }
 
 .board-canvas-hint {
-  position: absolute;
-  top: 48px;
+  position: fixed;
+  bottom: 14px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 10;
   pointer-events: none;
   font-size: 11px;
   color: #64748b;
-  background: rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.88);
   backdrop-filter: blur(4px);
-  padding: 3px 12px;
+  padding: 4px 12px;
   border-radius: 999px;
-  border: 1px solid rgba(226, 232, 240, 0.8);
+  border: 1px solid rgba(226, 232, 240, 0.9);
   white-space: nowrap;
 }
 
+.excalidraw .HintViewer,
 .excalidraw .canvas-hint,
 .excalidraw .CanvasHint {
   display: none !important;

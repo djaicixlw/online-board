@@ -125,6 +125,7 @@ interface SessionRuntimeState extends WebSocketAttachment {
   messagesInWindow: number;
   sustainedExcessCount: number;
   closed: boolean;
+  isLeading?: boolean | undefined;
 }
 
 export type FlushReason = "alarm" | "connection_close" | "last_connection_close" | "manual";
@@ -911,12 +912,14 @@ export class Board extends DurableObject<Env> {
     let stagedSchemaInitialized = this.schemaInitialized;
     let stagedChunksCount = this.lastPersistedChunksCount;
     let stagedDigests = new Map<number, string>(this.persistedChunkDigests);
+    let stagedLocalBackupAt = this.lastLocalBackupAt;
 
     const runTx = () => {
       rowsWrittenInFlush = 0;
       stagedSchemaInitialized = this.schemaInitialized;
       stagedChunksCount = this.lastPersistedChunksCount;
       stagedDigests = new Map<number, string>(this.persistedChunkDigests);
+      stagedLocalBackupAt = this.lastLocalBackupAt;
 
       if (!stagedSchemaInitialized) {
         sql.exec("CREATE TABLE IF NOT EXISTS snapshot (chunk_idx INTEGER PRIMARY KEY, data BLOB)");
@@ -927,7 +930,7 @@ export class Board extends DurableObject<Env> {
       // T5 Part A: Copy previous snapshot to snapshot_backup if >= backupQuietMs passed and board has active elements
       if (
         this.lastPersistedChunksCount > 0 &&
-        nowMs - (this.lastLocalBackupAt ?? 0) >= this.backupQuietMs
+        nowMs - (stagedLocalBackupAt ?? 0) >= this.backupQuietMs
       ) {
         const hasActiveElements = Array.from(this.elements.values()).some((e) => !e.isDeleted);
         if (hasActiveElements) {
@@ -938,8 +941,7 @@ export class Board extends DurableObject<Env> {
               "INSERT INTO snapshot_backup (chunk_idx, data, backed_up_at) SELECT chunk_idx, data, ?1 FROM snapshot",
               nowMs,
             );
-            this.lastLocalBackupAt = nowMs;
-            this.saveMetaKey("last_local_backup_at", String(nowMs));
+            stagedLocalBackupAt = nowMs;
           } catch (err) {
             console.error("[board] Error copying to snapshot_backup on flush:", err);
           }
@@ -1014,6 +1016,7 @@ export class Board extends DurableObject<Env> {
     // Apply staged state ONLY after the SQLite transaction has succeeded without throwing (T2.5c section 1)
     this.schemaInitialized = stagedSchemaInitialized;
     this.lastPersistedChunksCount = stagedChunksCount;
+    this.lastLocalBackupAt = stagedLocalBackupAt;
     this.persistedChunkDigests.clear();
     for (const [k, v] of stagedDigests.entries()) {
       this.persistedChunkDigests.set(k, v);
@@ -1259,30 +1262,11 @@ export class Board extends DurableObject<Env> {
       }
 
       const now = Date.now();
-
-      // ALWAYS backup current snapshot to snapshot_backup before applying restore
       this.ensureBackupTable(sql);
-      try {
-        const runBackupTx = () => {
-          sql.exec("DELETE FROM snapshot_backup;");
-          sql.exec(
-            "INSERT INTO snapshot_backup (chunk_idx, data, backed_up_at) SELECT chunk_idx, data, ?1 FROM snapshot;",
-            now,
-          );
-        };
-        if (typeof this.ctx.storage.transactionSync === "function") {
-          this.ctx.storage.transactionSync(runBackupTx);
-        } else {
-          runBackupTx();
-        }
-        this.lastLocalBackupAt = now;
-        this.saveMetaKey("last_local_backup_at", String(now));
-      } catch (err) {
-        console.error("[board] Error backing up snapshot before restore:", err);
-      }
 
       let restoringElements: ExcalidrawElementRecord[] = [];
 
+      // Read/validate restore source BEFORE overwriting snapshot_backup with the current snapshot
       if (body.source === "local_backup") {
         const backupRows = sql
           .exec("SELECT chunk_idx, data FROM snapshot_backup ORDER BY chunk_idx ASC")
@@ -1300,9 +1284,13 @@ export class Board extends DurableObject<Env> {
             offset += chunk.byteLength;
           }
           const parsed = JSON.parse(textDecoder.decode(combined)) as { elements?: unknown[] };
-          if (Array.isArray(parsed.elements)) {
-            restoringElements = parsed.elements as ExcalidrawElementRecord[];
+          if (!parsed || !Array.isArray(parsed.elements)) {
+            return Response.json(
+              { ok: false, error: "Local backup snapshot missing elements array" },
+              { status: 500 },
+            );
           }
+          restoringElements = parsed.elements as ExcalidrawElementRecord[];
         } catch (err) {
           return Response.json(
             { ok: false, error: `Failed to parse local backup: ${String(err)}` },
@@ -1316,6 +1304,32 @@ export class Board extends DurableObject<Env> {
         restoringElements = body.elements;
       } else {
         return Response.json({ ok: false, error: "Unsupported source" }, { status: 400 });
+      }
+
+      // ALWAYS backup current snapshot to snapshot_backup before applying restore (undo safety)
+      try {
+        const snapshotExists =
+          sql
+            .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'snapshot'")
+            .toArray().length > 0;
+        if (snapshotExists) {
+          const runBackupTx = () => {
+            sql.exec("DELETE FROM snapshot_backup;");
+            sql.exec(
+              "INSERT INTO snapshot_backup (chunk_idx, data, backed_up_at) SELECT chunk_idx, data, ?1 FROM snapshot;",
+              now,
+            );
+          };
+          if (typeof this.ctx.storage.transactionSync === "function") {
+            this.ctx.storage.transactionSync(runBackupTx);
+          } else {
+            runBackupTx();
+          }
+          this.lastLocalBackupAt = now;
+          this.saveMetaKey("last_local_backup_at", String(now));
+        }
+      } catch (err) {
+        console.error("[board] Error backing up snapshot before restore:", err);
       }
 
       // Bump versions of all restored elements above current maximum version on the board
@@ -1367,13 +1381,15 @@ export class Board extends DurableObject<Env> {
       this.dirty = true;
       this.flushSnapshot("manual", now);
 
-      // Broadcast snapshot to all active connected sessions
+      // Broadcast authoritative replacement snapshot to all active connected sessions
       const activeElements = Array.from(this.elements.values());
       const snapshotPayload = JSON.stringify({
         type: "snapshot",
         elements: activeElements,
+        collaborators: this.getCollaborators(),
+        replace: true,
       });
-      for (const ws of this.sessions.keys()) {
+      for (const [ws] of this.getActiveSessions()) {
         try {
           ws.send(snapshotPayload);
         } catch {
@@ -1819,13 +1835,15 @@ export class Board extends DurableObject<Env> {
       }
 
       case "viewport_sync": {
+        const isActive = msg.active === true;
+        session.isLeading = isActive;
         this.broadcastExcept(
           ws,
           JSON.stringify({
             type: "viewport_sync",
             leader_id: session.clientId ?? session.sessionId,
             nick: session.nick,
-            active: msg.active === true,
+            active: isActive,
             scrollX: typeof msg.scrollX === "number" ? msg.scrollX : 0,
             scrollY: typeof msg.scrollY === "number" ? msg.scrollY : 0,
             zoom: typeof msg.zoom === "number" ? msg.zoom : 1,
@@ -1873,12 +1891,22 @@ export class Board extends DurableObject<Env> {
         session.clientId = msg.client_id.trim();
         this.writeAttachment(ws, session);
 
+        const currentCollaborators = this.getCollaborators();
         const snapshotMsg = JSON.stringify({
           type: "snapshot",
           elements: Array.from(this.elements.values()),
-          collaborators: this.getCollaborators(),
+          collaborators: currentCollaborators,
         });
         ws.send(snapshotMsg);
+
+        // Notify existing peers immediately about the newly joined/renamed participant
+        this.broadcastExcept(
+          ws,
+          JSON.stringify({
+            type: "collaborators",
+            collaborators: currentCollaborators,
+          }),
+        );
 
         if (this.snapshotSaveBlocked) {
           ws.send(JSON.stringify({ type: "error", code: "board_not_saved" }));
@@ -2077,12 +2105,46 @@ export class Board extends DurableObject<Env> {
       // Ignore if socket is already closed
     }
 
+    // Notify remaining peers that this collaborator left (and end Follow Mode if they were leading)
+    this.broadcastExcept(
+      ws,
+      JSON.stringify({
+        type: "collaborators",
+        collaborators: this.getCollaborators(),
+      }),
+    );
+    if (session.isLeading) {
+      session.isLeading = false;
+      this.broadcastExcept(
+        ws,
+        JSON.stringify({
+          type: "viewport_sync",
+          leader_id: session.clientId ?? session.sessionId,
+          nick: session.nick,
+          active: false,
+          scrollX: 0,
+          scrollY: 0,
+          zoom: 1,
+        }),
+      );
+    }
+
     if (this.dirty) {
       this.flushSnapshot("connection_close", nowMs);
       if (this.alarmScheduled) {
         this.alarmScheduled = false;
         await this.ctx.storage.deleteAlarm();
       }
+    }
+
+    if (
+      this.backupPendingAt !== null &&
+      this.env.GITHUB_BACKUP_TOKEN &&
+      this.env.GITHUB_BACKUP_REPO
+    ) {
+      const quietExpiration = this.backupPendingAt + this.backupQuietMs;
+      this.alarmScheduled = true;
+      await this.ctx.storage.setAlarm(quietExpiration);
     }
 
     const remainingActive = this.getActiveSessions().length;
@@ -2310,6 +2372,14 @@ export class Board extends DurableObject<Env> {
         this.alarmScheduled = true;
         await this.ctx.storage.setAlarm(quietExpiration);
       }
+    } else if (
+      !this.dirty &&
+      this.elements.size > 0 &&
+      this.env.GITHUB_BACKUP_TOKEN &&
+      this.env.GITHUB_BACKUP_REPO
+    ) {
+      // Quiet-window alarm woke DO after eviction: execute pending GitHub export
+      await this.performQuietWindowBackup(effectiveNow);
     }
   }
 

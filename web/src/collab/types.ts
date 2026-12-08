@@ -26,6 +26,12 @@ export interface SnapshotMessage {
   type: "snapshot";
   elements: ExcalidrawElementLike[];
   collaborators: CollaboratorInfo[];
+  replace?: boolean | undefined;
+}
+
+export interface CollaboratorsMessage {
+  type: "collaborators";
+  collaborators: CollaboratorInfo[];
 }
 
 export interface SceneUpdateMessage {
@@ -88,6 +94,7 @@ export type ClientToServerMessage =
 
 export type ServerToClientMessage =
   | SnapshotMessage
+  | CollaboratorsMessage
   | SceneUpdateMessage
   | CursorMessage
   | PongMessage
