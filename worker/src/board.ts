@@ -118,6 +118,7 @@ export interface WebSocketAttachment {
   messagesAccepted: number;
   messagesDropped: number;
   rejected?: boolean | undefined;
+  isLeading?: boolean | undefined;
 }
 
 interface SessionRuntimeState extends WebSocketAttachment {
@@ -125,7 +126,6 @@ interface SessionRuntimeState extends WebSocketAttachment {
   messagesInWindow: number;
   sustainedExcessCount: number;
   closed: boolean;
-  isLeading?: boolean | undefined;
 }
 
 export type FlushReason = "alarm" | "connection_close" | "last_connection_close" | "manual";
@@ -431,6 +431,7 @@ export class Board extends DurableObject<Env> {
   private readonly elementByteLengths = new Map<string, number>();
   private totalElementsBytes = 0;
   private readonly sessions = new Map<WebSocket, SessionRuntimeState>();
+  private readonly closedSockets = new WeakSet<WebSocket>();
 
   private readonly backupQuietMs: number;
   private backupPendingAt: number | null = null;
@@ -532,11 +533,15 @@ export class Board extends DurableObject<Env> {
       connectedAt: state.connectedAt,
       messagesAccepted: state.messagesAccepted,
       messagesDropped: state.messagesDropped,
+      ...(state.isLeading ? { isLeading: true } : {}),
     };
     ws.serializeAttachment(attachment);
   }
 
   private getOrRestoreSession(ws: WebSocket): SessionRuntimeState | null {
+    if (this.closedSockets.has(ws)) {
+      return null;
+    }
     const existing = this.sessions.get(ws);
     if (existing) {
       return existing;
@@ -562,6 +567,9 @@ export class Board extends DurableObject<Env> {
   private getActiveSessions(): Array<[WebSocket, SessionRuntimeState]> {
     if (typeof this.ctx.getWebSockets === "function") {
       for (const ws of this.ctx.getWebSockets()) {
+        if (this.closedSockets.has(ws)) {
+          continue;
+        }
         if (!this.sessions.has(ws)) {
           this.getOrRestoreSession(ws);
         }
@@ -569,7 +577,7 @@ export class Board extends DurableObject<Env> {
     }
     const active: Array<[WebSocket, SessionRuntimeState]> = [];
     for (const [ws, session] of this.sessions.entries()) {
-      if (!session.closed) {
+      if (!session.closed && !this.closedSockets.has(ws)) {
         active.push([ws, session]);
       }
     }
@@ -2097,6 +2105,7 @@ export class Board extends DurableObject<Env> {
       return;
     }
     session.closed = true;
+    this.closedSockets.add(ws);
     this.sessions.delete(ws);
 
     try {

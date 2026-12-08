@@ -794,8 +794,14 @@ describe("Task T1, T2.5, T2.5b & T2.5c: Board Room Durable Object, Pilot Access 
       }),
     ).toBe(true);
 
-    // Leader closes tab -> follower receives updated collaborators list (1 user) AND viewport_sync active:false
+    // Leader closes tab (simulating Workers runtime where ctx.getWebSockets still returns closing ws)
+    // -> follower receives updated collaborators list (1 user) AND viewport_sync active:false
     follower.clientSocket.sentMessages.length = 0;
+    const { state } = harness.getInstance(VALID_BOARD_ID);
+    (state as unknown as { getWebSockets: () => WebSocket[] }).getWebSockets = () => [
+      leader.serverSocket as unknown as WebSocket,
+      follower.serverSocket as unknown as WebSocket,
+    ];
     await leader.board.webSocketClose(leader.serverSocket, 1000, "tab_closed", true);
 
     const msgsToFollower = follower.clientSocket.sentMessages.map(
