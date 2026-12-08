@@ -590,8 +590,11 @@ export class BoardCollabClient {
       // Authoritative replacement (e.g. restore from backup/file) discards divergent local state
       if (parsed.replace === true) {
         this.clearSceneBatchTimer();
-        this.versionTracker.applyServerSnapshotBaseline(serverElements);
-        this.onRemoteSceneApplied(serverElements, collaborators);
+        const nextElements = this.reconcileElements
+          ? this.reconcileElements([], serverElements, this.getLocalAppState())
+          : serverElements;
+        this.versionTracker.applyServerSnapshotBaseline(nextElements);
+        this.onRemoteSceneApplied(nextElements, collaborators);
         return;
       }
 

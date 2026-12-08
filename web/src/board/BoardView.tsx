@@ -61,10 +61,6 @@ interface ExcalidrawImperativeAPILike {
 }
 
 const wrappedReconcile: ReconcileElementsFn = (localElements, remoteElements, localAppState) => {
-  const safeLocal = restoreElements(
-    localElements as unknown as Parameters<typeof restoreElements>[0],
-    null,
-  );
   const safeRemote = restoreElements(
     remoteElements as unknown as Parameters<typeof restoreElements>[0],
     null,
@@ -77,27 +73,30 @@ const wrappedReconcile: ReconcileElementsFn = (localElements, remoteElements, lo
         remote: readonly ExcalidrawElementLike[],
         appState: Record<string, unknown>,
       ) => ExcalidrawElementLike[];
-      const res = fn(safeLocal, safeRemote, localAppState);
-      if (Array.isArray(res) && res.length >= Math.max(safeLocal.length, safeRemote.length)) {
+      const res = fn(localElements, safeRemote, localAppState);
+      if (Array.isArray(res) && res.length >= Math.max(localElements.length, safeRemote.length)) {
         reconciled = res;
       } else {
-        reconciled = mergeSceneElements(safeLocal, safeRemote, localAppState);
+        reconciled = mergeSceneElements(localElements, safeRemote, localAppState);
       }
     } catch {
-      reconciled = mergeSceneElements(safeLocal, safeRemote, localAppState);
+      reconciled = mergeSceneElements(localElements, safeRemote, localAppState);
     }
   } else {
-    reconciled = mergeSceneElements(safeLocal, safeRemote, localAppState);
+    reconciled = mergeSceneElements(localElements, safeRemote, localAppState);
   }
 
   // T5 Part B: Preserve local in-progress text editing element against remote overwrites
   const editing = localAppState?.editingTextElement as
     (ExcalidrawElementLike & { text?: string; originalText?: string }) | null | undefined;
   if (editing && editing.id) {
-    const localEditing = (safeLocal.find((el) => el.id === editing.id) || editing) as
+    const localEditing = (localElements.find((el) => el.id === editing.id) || editing) as
       (ExcalidrawElementLike & { text?: string; originalText?: string }) | undefined;
     reconciled = reconciled.map((el) => {
       if (el.id === editing.id) {
+        if (el === localEditing) {
+          return el;
+        }
         return {
           ...el,
           ...localEditing,
@@ -313,17 +312,13 @@ export default function BoardView({ boardId }: { boardId: string }) {
 
   const applyRemoteScene = useCallback(
     (mergedElements: ExcalidrawElementLike[], nextCollaborators?: CollaboratorInfo[]) => {
-      const restored = restoreElements(
-        mergedElements as unknown as Parameters<typeof restoreElements>[0],
-        null,
-      );
-      latestElementsRef.current = restored;
-      setSceneElementCount(restored.filter((el) => el.isDeleted !== true).length);
+      latestElementsRef.current = mergedElements;
+      setSceneElementCount(mergedElements.filter((el) => el.isDeleted !== true).length);
       const api = excalidrawApiRef.current;
       if (!api) {
         // Even if api is not yet mounted, request missing files in the background
         const neededFileIds: string[] = [];
-        for (const el of restored) {
+        for (const el of mergedElements) {
           if (!el.isDeleted && el.type === "image" && typeof el.fileId === "string" && el.fileId) {
             neededFileIds.push(el.fileId);
           }
@@ -336,16 +331,41 @@ export default function BoardView({ boardId }: { boardId: string }) {
 
       const seq = ++applyRemoteSeqRef.current;
       isApplyingRemoteRef.current = true;
+      let finalElements: readonly ExcalidrawElementLike[] = mergedElements;
       try {
-        // Preserve local in-progress text editing element during remote patch application
-        const currentAppState = api.getAppState?.();
+        // Preserve local in-progress text editing element and active element references during remote updates
+        const currentAppState = api.getAppState?.() as Record<string, unknown> | undefined;
+        const preElements = api.getSceneElementsIncludingDeleted?.() ?? latestElementsRef.current;
+        const unsentIds = new Set<string>();
+        const tracker = collabClientRef.current?.versionTracker;
+        if (tracker) {
+          for (const changed of tracker.getChangedElements(preElements)) {
+            unsentIds.add(changed.id);
+          }
+        }
+        for (const key of [
+          "newElement",
+          "draggingElement",
+          "resizingElement",
+          "editingTextElement",
+          "multiElement",
+        ] as const) {
+          const activeEl = currentAppState?.[key] as { id?: unknown } | null | undefined;
+          if (activeEl && typeof activeEl.id === "string") {
+            unsentIds.add(activeEl.id);
+          }
+        }
+
         const editing = currentAppState?.editingTextElement as
           (ExcalidrawElementLike & { text?: string; originalText?: string }) | null | undefined;
 
-        let finalElements = restored;
         if (editing && editing.id) {
-          finalElements = restored.map((el) => {
-            if (el.id === editing.id) {
+          finalElements = mergedElements.map((el) => {
+            if (
+              el.id === editing.id &&
+              el !== editing &&
+              (el as { text?: string }).text !== editing.text
+            ) {
               return {
                 ...el,
                 text: editing.text ?? (el as { text?: string }).text ?? "",
@@ -374,11 +394,13 @@ export default function BoardView({ boardId }: { boardId: string }) {
         }
         api.updateScene(updatePayload);
 
-        // Immediately sync tracker with post-updateScene elements (including Excalidraw fractional indices)
-        // so Excalidraw's async onChange never echoes remote elements back to peers.
+        // Immediately sync tracker with post-updateScene elements (excluding unsent/in-progress local elements)
+        // so Excalidraw's async onChange never echoes remote elements back to peers or skips local completion.
         const postUpdateElements = api.getSceneElementsIncludingDeleted?.() ?? finalElements;
         latestElementsRef.current = postUpdateElements;
-        collabClientRef.current?.versionTracker.markSynced(postUpdateElements);
+        collabClientRef.current?.versionTracker.markSynced(
+          postUpdateElements.filter((el) => !unsentIds.has(el.id)),
+        );
 
         if (nextCollaborators) {
           setCollaborators(nextCollaborators);
@@ -394,7 +416,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
       // T4: Identify remote image elements that are not yet loaded in Excalidraw
       const existingFiles = api.getFiles?.() || {};
       const neededFileIds: string[] = [];
-      for (const el of restored) {
+      for (const el of finalElements) {
         if (!el.isDeleted && el.type === "image" && typeof el.fileId === "string" && el.fileId) {
           if (!existingFiles[el.fileId]) {
             neededFileIds.push(el.fileId);

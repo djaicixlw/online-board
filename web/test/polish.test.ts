@@ -397,4 +397,81 @@ describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency
 
     client.disconnect();
   });
+
+  it("preserves unsent local elements and active object references when concurrent remote scene_update arrives", () => {
+    interface FakeSocket extends WebSocketLike {
+      url: string;
+      sent: string[];
+      onmessage: ((ev: { data: string }) => void) | null;
+      onopen: ((ev: unknown) => void) | null;
+    }
+
+    const activeStroke: ExcalidrawElementLike = {
+      id: "local-stroke-1",
+      type: "freedraw",
+      version: 1,
+      versionNonce: 101,
+    };
+    let localElements: ExcalidrawElementLike[] = [activeStroke];
+    let wsInstance: FakeSocket | null = null;
+
+    const client = new BoardCollabClient({
+      boardId: "TestBoardConcurrent123",
+      clientId: "client-1",
+      nick: "Teacher",
+      getLocalElements: () => localElements,
+      getLocalAppState: () => ({ newElement: activeStroke }),
+      onRemoteSceneApplied: (merged) => {
+        localElements = merged;
+      },
+      reconcileElements: (local, remote) => mergeSceneElements(local, remote),
+      createWebSocket: (url) => {
+        const ws: FakeSocket = {
+          url,
+          readyState: 1,
+          onopen: null,
+          onmessage: null,
+          onclose: null,
+          onerror: null,
+          sent: [],
+          send: (d: string) => ws.sent.push(d),
+          close: vi.fn(),
+        };
+        wsInstance = ws;
+        return ws;
+      },
+    });
+
+    client.connect();
+    const ws = wsInstance as unknown as FakeSocket;
+    ws.onopen?.({});
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: "snapshot",
+        elements: [],
+        collaborators: [],
+      }),
+    });
+
+    // Local user started a stroke (not yet flushed via handleSceneChange) while remote peer sends its stroke
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: "scene_update",
+        senderId: "peer-2",
+        elements: [{ id: "remote-stroke-1", type: "freedraw", version: 2, versionNonce: 202 }],
+      }),
+    });
+
+    expect(localElements.map((e) => e.id).sort()).toEqual(["local-stroke-1", "remote-stroke-1"]);
+    const preservedLocal = localElements.find((e) => e.id === "local-stroke-1");
+    expect(preservedLocal).toBe(activeStroke);
+
+    // Active stroke continues mutating in place (same object reference) and finishes with higher version
+    activeStroke.version = 5;
+    activeStroke.versionNonce = 555;
+    const unsent = client.versionTracker.getChangedElements(localElements);
+    expect(unsent.map((e) => e.id)).toContain("local-stroke-1");
+
+    client.disconnect();
+  });
 });
