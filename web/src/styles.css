@@ -657,6 +657,25 @@ body,
   font-size: 13px;
 }
 
+@media (max-width: 1366px) {
+  .board-top-bar {
+    gap: 6px;
+    padding: env(safe-area-inset-top, 0px) max(10px, env(safe-area-inset-right, 10px)) 0
+      max(10px, env(safe-area-inset-left, 10px));
+  }
+
+  .board-top-bar-left,
+  .board-top-bar-right {
+    gap: 6px;
+  }
+
+  .board-top-chip {
+    padding: 4px 8px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+}
+
 @media (pointer: coarse), (max-width: 1024px) {
   .board-top-bar {
     min-height: 48px;

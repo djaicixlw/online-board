@@ -44,8 +44,10 @@ export const RU_STRINGS = {
     "В режиме пера касания ладонью и пальцем не рисуют на холсте (работают только стилус и мышь)",
 
   // Scene file (.excalidraw) export, import, and server error banners
-  saveExcalidrawFileButton: "Сохранить .excalidraw",
-  openExcalidrawFileButton: "Открыть .excalidraw",
+  saveExcalidrawFileButton: "Сохранить",
+  saveExcalidrawFileTitle: "Сохранить доску в файл .excalidraw",
+  openExcalidrawFileButton: "Открыть",
+  openExcalidrawFileTitle: "Открыть файл .excalidraw",
   fileImportError: "Не удалось прочитать файл .excalidraw: проверьте формат JSON.",
   boardTooLargeError:
     "Превышен максимальный размер доски (не более 20 000 элементов или 20 МБ). Удалите лишние элементы или создайте новую доску.",
@@ -62,6 +64,7 @@ export const RU_STRINGS = {
 
   // Teacher Cabinet (T3)
   teacherCabinetTitle: "Кабинет преподавателя",
+  teacherCabinetShortLabel: "Кабинет",
   teacherLoginTitle: "Вход для преподавателя",
   teacherLoginSubtitle: "Введите секретный токен доступа к кабинету.",
   teacherTokenLabel: "Токен преподавателя",

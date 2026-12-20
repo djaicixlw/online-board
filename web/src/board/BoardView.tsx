@@ -839,6 +839,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
       api.updateScene({
         appState: { currentItemStrokeColor: color },
       });
+      document.querySelector<HTMLElement>(".excalidraw")?.focus();
       return;
     }
 
@@ -868,6 +869,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
       collabClientRef.current?.queueSceneUpdate(nextElements);
       collabClientRef.current?.flushSceneOnPointerRelease(nextElements);
     }
+    document.querySelector<HTMLElement>(".excalidraw")?.focus();
   };
 
   const handleCanvasPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1498,6 +1500,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
                 type="button"
                 className="board-top-chip"
                 onClick={handleSaveExcalidrawFile}
+                title={RU_STRINGS.saveExcalidrawFileTitle}
                 data-testid="save-excalidraw-button"
               >
                 {RU_STRINGS.saveExcalidrawFileButton}
@@ -1507,6 +1510,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
                 type="button"
                 className="board-top-chip"
                 onClick={() => fileInputRef.current?.click()}
+                title={RU_STRINGS.openExcalidrawFileTitle}
                 data-testid="open-excalidraw-button"
               >
                 {RU_STRINGS.openExcalidrawFileButton}
@@ -1518,7 +1522,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
                 title={RU_STRINGS.goToTeacherCabinet}
                 data-testid="teacher-cabinet-link"
               >
-                {RU_STRINGS.teacherCabinetTitle}
+                {RU_STRINGS.teacherCabinetShortLabel}
               </a>
             </>
           )}
