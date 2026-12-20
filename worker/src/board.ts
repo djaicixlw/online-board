@@ -1845,6 +1845,7 @@ export class Board extends DurableObject<Env> {
       case "viewport_sync": {
         const isActive = msg.active === true;
         session.isLeading = isActive;
+        this.writeAttachment(ws, session);
         this.broadcastExcept(
           ws,
           JSON.stringify({
@@ -1855,6 +1856,12 @@ export class Board extends DurableObject<Env> {
             scrollX: typeof msg.scrollX === "number" ? msg.scrollX : 0,
             scrollY: typeof msg.scrollY === "number" ? msg.scrollY : 0,
             zoom: typeof msg.zoom === "number" ? msg.zoom : 1,
+            ...(typeof msg.centerX === "number" && Number.isFinite(msg.centerX)
+              ? { centerX: msg.centerX }
+              : {}),
+            ...(typeof msg.centerY === "number" && Number.isFinite(msg.centerY)
+              ? { centerY: msg.centerY }
+              : {}),
           }),
         );
         return;
@@ -2054,6 +2061,7 @@ export class Board extends DurableObject<Env> {
           y: msg.y,
           ...(msg.pointer !== undefined ? { pointer: msg.pointer } : {}),
           ...(msg.tool !== undefined ? { tool: msg.tool } : {}),
+          ...(msg.button === "down" || msg.button === "up" ? { button: msg.button } : {}),
         });
 
         this.broadcastExcept(ws, cursorPayload);

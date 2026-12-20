@@ -120,6 +120,14 @@ export const RU_STRINGS = {
   followModeDetach: "Открепиться",
   canvasHint: "Зум: колёсико мыши. Перемещение: колёсико-клик, Пробел или инструмент «Рука»",
   jumpToUserPrefix: "Перейти к",
+
+  // History, Colors & Tablet UX
+  undoButtonLabel: "Назад",
+  undoButtonTitle: "Отменить (Ctrl+Z)",
+  redoButtonLabel: "Вперёд",
+  redoButtonTitle: "Повторить (Ctrl+Shift+Z)",
+  customColorLabel: "Выбрать любой цвет",
+  strokeColorsAriaLabel: "Цвета линии",
 } as const;
 
 export const RU = RU_STRINGS;

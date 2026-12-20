@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  BINDABLE_TRANSPARENT_BG,
   BoardCollabClient,
+  ensureBindableElements,
   ImageDownloadManager,
   mergeSceneElements,
   protectImagesFromEraser,
   type ExcalidrawElementLike,
   type WebSocketLike,
 } from "../src/collab/index.js";
+import { shouldSuppressTouchOrPalmDrawing } from "../src/input/pen-guard.js";
 
 describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency", () => {
   it("preserves in-progress editingTextElement during remote update merges", () => {
@@ -473,5 +476,182 @@ describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency
     expect(unsent.map((e) => e.id)).toContain("local-stroke-1");
 
     client.disconnect();
+  });
+
+  it("ensureBindableElements normalizes standalone text and images for arrow binding while skipping others", () => {
+    const elements: ExcalidrawElementLike[] = [
+      {
+        id: "img-1",
+        type: "image",
+        version: 1,
+        versionNonce: 1,
+        backgroundColor: "transparent",
+        fillStyle: "hachure",
+      },
+      {
+        id: "txt-free",
+        type: "text",
+        version: 1,
+        versionNonce: 2,
+        backgroundColor: "transparent",
+        fillStyle: "solid",
+      },
+      {
+        id: "txt-bound",
+        type: "text",
+        containerId: "rect-1",
+        version: 1,
+        versionNonce: 3,
+        backgroundColor: "transparent",
+        fillStyle: "solid",
+      },
+      {
+        id: "txt-editing",
+        type: "text",
+        version: 1,
+        versionNonce: 4,
+        backgroundColor: "transparent",
+        fillStyle: "solid",
+      },
+      {
+        id: "rect-1",
+        type: "rectangle",
+        version: 1,
+        versionNonce: 5,
+        backgroundColor: "transparent",
+        fillStyle: "solid",
+      },
+      {
+        id: "img-del",
+        type: "image",
+        isDeleted: true,
+        version: 1,
+        versionNonce: 6,
+        backgroundColor: "transparent",
+        fillStyle: "solid",
+      },
+    ];
+
+    const normalized = ensureBindableElements(elements, "txt-editing", false);
+    expect(normalized.changed).toBe(true);
+    expect(normalized.elements[0]?.backgroundColor).toBe(BINDABLE_TRANSPARENT_BG);
+    expect(normalized.elements[0]?.fillStyle).toBe("solid");
+    expect(normalized.elements[0]?.version).toBe(1);
+    expect(normalized.elements[1]?.backgroundColor).toBe(BINDABLE_TRANSPARENT_BG);
+    expect(normalized.elements[2]?.backgroundColor).toBe("transparent");
+    expect(normalized.elements[3]?.backgroundColor).toBe("transparent");
+    expect(normalized.elements[4]?.backgroundColor).toBe("transparent");
+    expect(normalized.elements[5]?.backgroundColor).toBe("transparent");
+
+    // Second pass (excluding txt-editing) is a zero-allocation no-op
+    const secondPass = ensureBindableElements(normalized.elements, "txt-editing", false);
+    expect(secondPass.changed).toBe(false);
+    expect(secondPass.elements).toBe(normalized.elements);
+  });
+
+  it("protectImagesFromEraser fast-path returns exact same array when no deleted image exists", () => {
+    const elements: ExcalidrawElementLike[] = [
+      { id: "img-live", type: "image", isDeleted: false, version: 1, versionNonce: 1 },
+      { id: "stroke-del", type: "freedraw", isDeleted: true, version: 2, versionNonce: 2 },
+    ];
+    const res = protectImagesFromEraser(elements, elements, "eraser");
+    expect(res.restoredAny).toBe(false);
+    expect(res.elements).toBe(elements);
+  });
+
+  it("forwards laser button down/up immediately and centerX/centerY in sendViewportSync", () => {
+    interface FakeSocket extends WebSocketLike {
+      url: string;
+      sent: string[];
+      onmessage: ((ev: { data: string }) => void) | null;
+      onopen: ((ev: unknown) => void) | null;
+    }
+
+    let wsInstance: FakeSocket | null = null;
+    const seenCursors: Array<{ tool: string; button: string }> = [];
+    const client = new BoardCollabClient({
+      boardId: "TestBoardLaserSync1234",
+      clientId: "laser-sender",
+      nick: "Teacher",
+      getLocalElements: () => [],
+      onRemoteSceneApplied: () => {},
+      onRemoteCursorsChange: (cursors) => {
+        for (const c of cursors) {
+          seenCursors.push({ tool: c.tool, button: c.button });
+        }
+      },
+      createWebSocket: (url) => {
+        const ws: FakeSocket = {
+          url,
+          readyState: 1,
+          onopen: null,
+          onmessage: null,
+          onclose: null,
+          onerror: null,
+          sent: [],
+          send: (d: string) => ws.sent.push(d),
+          close: vi.fn(),
+        };
+        wsInstance = ws;
+        return ws;
+      },
+    });
+
+    client.connect();
+    const ws = wsInstance as unknown as FakeSocket;
+    ws.onopen?.({});
+    ws.sent.length = 0;
+
+    client.queueCursorUpdate(10, 20, "pen", "laser", "down");
+    client.queueCursorUpdate(15, 25, "pen", "laser", "up");
+    const sentCursors = ws.sent.map(
+      (s) => JSON.parse(s) as { type: string; tool?: string; button?: string },
+    );
+    expect(sentCursors).toHaveLength(2);
+    expect(sentCursors[0]).toMatchObject({ type: "cursor", tool: "laser", button: "down" });
+    expect(sentCursors[1]).toMatchObject({ type: "cursor", tool: "laser", button: "up" });
+
+    ws.sent.length = 0;
+    client.sendViewportSync(true, -50, -30, 1.5, 420, 280);
+    expect(JSON.parse(ws.sent[0] ?? "{}")).toMatchObject({
+      type: "viewport_sync",
+      active: true,
+      scrollX: -50,
+      scrollY: -30,
+      zoom: 1.5,
+      centerX: 420,
+      centerY: 280,
+    });
+
+    ws.onmessage?.({
+      data: JSON.stringify({
+        type: "cursor",
+        client_id: "peer-laser",
+        nick: "Peer",
+        x: 100,
+        y: 120,
+        tool: "laser",
+        button: "down",
+      }),
+    });
+    expect(seenCursors).toContainEqual({ tool: "laser", button: "down" });
+    client.disconnect();
+  });
+
+  it("shouldSuppressTouchOrPalmDrawing never blocks multi-touch tablet gestures", () => {
+    expect(
+      shouldSuppressTouchOrPalmDrawing(
+        { pointerType: "touch", isPrimary: true, width: 60, height: 60 },
+        true,
+        2,
+      ),
+    ).toBe(false);
+    expect(
+      shouldSuppressTouchOrPalmDrawing(
+        { pointerType: "touch", isPrimary: true, width: 60, height: 60 },
+        false,
+        1,
+      ),
+    ).toBe(true);
   });
 });

@@ -9,9 +9,11 @@ import {
 import "@excalidraw/excalidraw/index.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  BINDABLE_TRANSPARENT_BG,
   BoardCollabClient,
   compressImageFile,
   dataUrlToBlob,
+  ensureBindableElements,
   getOrCreateClientId,
   ImageDownloadManager,
   isFileUploaded,
@@ -60,11 +62,21 @@ interface ExcalidrawImperativeAPILike {
   ) => void;
 }
 
+const TEACHER_TOKEN_STORAGE_KEY = "board.teacherToken";
+
+const CALM_STROKE_COLORS = [
+  { hex: "#1e1e1e", label: "Чёрный" },
+  { hex: "#475569", label: "Графитовый" },
+  { hex: "#3b5998", label: "Приглушённый синий" },
+  { hex: "#2d6a4f", label: "Шалфейный зелёный" },
+  { hex: "#9b3b3b", label: "Приглушённый бордовый" },
+  { hex: "#9c6b30", label: "Тёплый янтарный" },
+] as const;
+
 const wrappedReconcile: ReconcileElementsFn = (localElements, remoteElements, localAppState) => {
-  const safeRemote = restoreElements(
-    remoteElements as unknown as Parameters<typeof restoreElements>[0],
-    null,
-  );
+  const safeRemote = ensureBindableElements(
+    restoreElements(remoteElements as unknown as Parameters<typeof restoreElements>[0], null),
+  ).elements;
   let reconciled: ExcalidrawElementLike[];
   if (typeof excalidrawReconcileElements === "function") {
     try {
@@ -161,7 +173,14 @@ export default function BoardView({ boardId }: { boardId: string }) {
   });
 
   const [isCollabDropdownOpen, setIsCollabDropdownOpen] = useState<boolean>(false);
+  const [isTeacher, setIsTeacher] = useState<boolean>(false);
+  const [boardTheme, setBoardTheme] = useState<"light" | "dark">("light");
+  const [activeStrokeColor, setActiveStrokeColor] = useState<string>("#1e1e1e");
   const previousEditingTextIdRef = useRef<string | null>(null);
+  const activeTouchPointersRef = useRef<Set<number>>(new Set());
+  const hadLaserCollaboratorsRef = useRef<boolean>(false);
+  const lastProcessedFilesRef = useRef<unknown>(null);
+  const lastCountedElementsRef = useRef<unknown>(null);
   const lastViewportBroadcastRef = useRef<number>(0);
   const lastBroadcastViewportRef = useRef<{
     scrollX: number;
@@ -222,6 +241,73 @@ export default function BoardView({ boardId }: { boardId: string }) {
     return () => window.removeEventListener("resize", updateContainerSize);
   }, [updateContainerSize]);
 
+  // Verify whether current browser holds a valid teacher session token
+  useEffect(() => {
+    let cancelled = false;
+    let token: string | null = null;
+    try {
+      token = window.localStorage.getItem(TEACHER_TOKEN_STORAGE_KEY);
+    } catch {
+      token = null;
+    }
+    if (!token) {
+      setIsTeacher(false);
+      return;
+    }
+    fetch("/api/me", {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setIsTeacher(res.ok);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIsTeacher(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Forward remote laser pointer updates into Excalidraw's built-in LaserTrails renderer
+  useEffect(() => {
+    const api = excalidrawApiRef.current;
+    if (!api) {
+      return;
+    }
+    const laserPeers = remoteCursors.filter((cursor) => cursor.tool === "laser");
+    if (laserPeers.length === 0 && !hadLaserCollaboratorsRef.current) {
+      return;
+    }
+    const collabMap = new Map<string, Record<string, unknown>>();
+    for (const peer of laserPeers) {
+      collabMap.set(peer.clientId, {
+        pointer: {
+          x: peer.x,
+          y: peer.y,
+          tool: "laser",
+          laserColor: peer.color,
+        },
+        button: peer.button,
+        username: peer.nick,
+        color: {
+          background: peer.color,
+          stroke: peer.color,
+        },
+      });
+    }
+    hadLaserCollaboratorsRef.current = laserPeers.length > 0;
+    api.updateScene({
+      collaborators: collabMap,
+      ...(CaptureUpdateAction && "NEVER" in CaptureUpdateAction
+        ? { captureUpdate: (CaptureUpdateAction as { NEVER: unknown }).NEVER }
+        : {}),
+    });
+  }, [remoteCursors]);
+
   const handleJumpToUser = useCallback(
     (targetX: number, targetY: number) => {
       const container = document.querySelector(".board-canvas-container");
@@ -269,9 +355,18 @@ export default function BoardView({ boardId }: { boardId: string }) {
         });
 
         if (!isDetachedRef.current) {
-          const nextScrollX = typeof msg.scrollX === "number" ? msg.scrollX : 0;
-          const nextScrollY = typeof msg.scrollY === "number" ? msg.scrollY : 0;
           const nextZoom = typeof msg.zoom === "number" && msg.zoom > 0 ? msg.zoom : 1;
+          let nextScrollX = typeof msg.scrollX === "number" ? msg.scrollX : 0;
+          let nextScrollY = typeof msg.scrollY === "number" ? msg.scrollY : 0;
+
+          if (typeof msg.centerX === "number" && typeof msg.centerY === "number") {
+            const container = document.querySelector(".board-canvas-container");
+            const rect = container?.getBoundingClientRect();
+            const width = rect?.width ?? window.innerWidth;
+            const height = rect?.height ?? Math.max(200, window.innerHeight - 44);
+            nextScrollX = width / (2 * nextZoom) - msg.centerX;
+            nextScrollY = height / (2 * nextZoom) - msg.centerY;
+          }
 
           isApplyingFollowerSyncRef.current = true;
           if (followerSyncTimeoutRef.current !== null) {
@@ -525,38 +620,52 @@ export default function BoardView({ boardId }: { boardId: string }) {
   }, [boardId, applyRemoteScene, handleRemoteViewportSync]);
 
   // Security: eliminate external promotional/tracking links from Excalidraw subtrees
-  // and guarantee rel="noopener noreferrer" for any valid external anchors in the DOM
+  // and guarantee rel="noopener noreferrer" for any valid external anchors in the DOM.
+  // Inspect only newly added HTML elements (skipping SVG laser/eraser trails) to avoid eraser lag.
   useEffect(() => {
-    const sanitizeAnchors = () => {
-      const anchors = document.querySelectorAll<HTMLAnchorElement>("a[href]");
-      for (const a of anchors) {
-        try {
-          const rawHref = a.getAttribute("href") ?? "";
-          if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) {
-            const parsed = new URL(rawHref, window.location.href);
-            if (parsed.origin !== window.location.origin) {
-              if (
-                parsed.hostname.includes("twitter.com") ||
-                parsed.hostname.includes("x.com") ||
-                parsed.hostname.includes("discord.gg") ||
-                parsed.hostname.includes("plus.excalidraw.com") ||
-                parsed.hostname.includes("github.com/excalidraw")
-              ) {
-                a.remove();
-                continue;
-              }
-              a.rel = "noopener noreferrer";
+    const sanitizeAnchor = (a: HTMLAnchorElement) => {
+      try {
+        const rawHref = a.getAttribute("href") ?? "";
+        if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) {
+          const parsed = new URL(rawHref, window.location.href);
+          if (parsed.origin !== window.location.origin) {
+            if (
+              parsed.hostname.includes("twitter.com") ||
+              parsed.hostname.includes("x.com") ||
+              parsed.hostname.includes("discord.gg") ||
+              parsed.hostname.includes("plus.excalidraw.com") ||
+              parsed.hostname.includes("github.com/excalidraw")
+            ) {
+              a.remove();
+              return;
             }
+            a.rel = "noopener noreferrer";
           }
-        } catch {
-          // ignore unparseable
         }
+      } catch {
+        // ignore unparseable
       }
     };
 
-    sanitizeAnchors();
-    const observer = new MutationObserver(() => {
-      sanitizeAnchors();
+    const sanitizeSubtree = (root: ParentNode) => {
+      if (root instanceof HTMLAnchorElement) {
+        sanitizeAnchor(root);
+      }
+      const anchors = root.querySelectorAll<HTMLAnchorElement>("a[href]");
+      for (const a of anchors) {
+        sanitizeAnchor(a);
+      }
+    };
+
+    sanitizeSubtree(document);
+    const observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (node instanceof HTMLElement) {
+            sanitizeSubtree(node);
+          }
+        }
+      }
     });
     observer.observe(document.body, { childList: true, subtree: true });
     return () => observer.disconnect();
@@ -684,9 +793,90 @@ export default function BoardView({ boardId }: { boardId: string }) {
     });
   };
 
+  const triggerExcalidrawHistory = (direction: "undo" | "redo") => {
+    const selector =
+      direction === "undo"
+        ? '[data-testid="button-undo"], .undo-button-container button'
+        : '[data-testid="button-redo"], .redo-button-container button';
+    const nativeBtn = document.querySelector<HTMLButtonElement>(selector);
+    if (nativeBtn && !nativeBtn.disabled) {
+      nativeBtn.click();
+      return;
+    }
+
+    const container = document.querySelector<HTMLElement>(".excalidraw");
+    container?.focus();
+    const isApple =
+      typeof navigator !== "undefined" &&
+      /Mac|iPad|iPhone|iPod/i.test(navigator.platform || navigator.userAgent);
+    const keyEvent = new KeyboardEvent("keydown", {
+      key: "z",
+      code: "KeyZ",
+      ctrlKey: !isApple,
+      metaKey: isApple,
+      shiftKey: direction === "redo",
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(keyEvent);
+  };
+
+  const handleSelectStrokeColor = (color: string) => {
+    setActiveStrokeColor(color);
+    latestAppStateRef.current = {
+      ...latestAppStateRef.current,
+      currentItemStrokeColor: color,
+    };
+    const api = excalidrawApiRef.current;
+    if (!api) {
+      return;
+    }
+    const appState = api.getAppState?.() ?? latestAppStateRef.current;
+    const selectedIds = appState.selectedElementIds as Record<string, boolean> | undefined;
+    const hasSelected = Boolean(selectedIds && Object.values(selectedIds).some(Boolean));
+
+    if (!hasSelected || !selectedIds) {
+      api.updateScene({
+        appState: { currentItemStrokeColor: color },
+      });
+      return;
+    }
+
+    const currentElements = api.getSceneElementsIncludingDeleted?.() ?? latestElementsRef.current;
+    const nowMs = Date.now();
+    let changedAny = false;
+    const nextElements = currentElements.map((el) => {
+      if (selectedIds[el.id] && !el.isDeleted && el.type !== "image") {
+        changedAny = true;
+        return {
+          ...el,
+          strokeColor: color,
+          version: el.version + 1,
+          versionNonce: Math.floor(Math.random() * 2147483647),
+          updated: nowMs,
+        };
+      }
+      return el;
+    });
+
+    api.updateScene({
+      ...(changedAny ? { elements: nextElements } : {}),
+      appState: { currentItemStrokeColor: color },
+    });
+    if (changedAny) {
+      latestElementsRef.current = nextElements;
+      collabClientRef.current?.queueSceneUpdate(nextElements);
+      collabClientRef.current?.flushSceneOnPointerRelease(nextElements);
+    }
+  };
+
   const handleCanvasPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
     const kind = normalizePointerKind(e.pointerType);
     activePointerKindRef.current = kind;
+
+    if (kind === "touch") {
+      activeTouchPointersRef.current.add(e.pointerId);
+    }
 
     if (kind === "pen" && !penAutoActivatedRef.current) {
       penAutoActivatedRef.current = true;
@@ -701,6 +891,8 @@ export default function BoardView({ boardId }: { boardId: string }) {
       });
     }
 
+    // Rely on Excalidraw native penMode for stylus-only drawing so multi-touch pinch/pan and UI taps
+    // keep working smoothly on iPadOS, Android, and Huawei tablets; only guard large palm contacts here.
     if (
       shouldSuppressTouchOrPalmDrawing(
         {
@@ -711,7 +903,8 @@ export default function BoardView({ boardId }: { boardId: string }) {
           isPrimary: e.isPrimary,
           target: e.target,
         },
-        penMode,
+        false,
+        activeTouchPointersRef.current.size,
       )
     ) {
       e.stopPropagation();
@@ -730,14 +923,24 @@ export default function BoardView({ boardId }: { boardId: string }) {
           isPrimary: e.isPrimary,
           target: e.target,
         },
-        penMode,
+        false,
+        activeTouchPointersRef.current.size,
       )
     ) {
       e.stopPropagation();
     }
   };
 
-  const handleCanvasPointerCancel = () => {
+  const handleCanvasPointerUpCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch") {
+      activeTouchPointersRef.current.delete(e.pointerId);
+    }
+  };
+
+  const handleCanvasPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch") {
+      activeTouchPointersRef.current.delete(e.pointerId);
+    }
     collabClientRef.current?.flushSceneOnPointerRelease(latestElementsRef.current);
   };
 
@@ -936,7 +1139,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
           height,
           angle: 0,
           strokeColor: "transparent",
-          backgroundColor: "transparent",
+          backgroundColor: BINDABLE_TRANSPARENT_BG,
           fillStyle: "solid",
           strokeWidth: 1,
           strokeStyle: "solid",
@@ -1059,6 +1262,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
           gridModeEnabled: false,
           objectsSnapModeEnabled: true,
           viewBackgroundColor: "transparent",
+          currentItemStrokeColor: "#1e1e1e",
         },
         ...(CaptureUpdateAction && "NEVER" in CaptureUpdateAction
           ? { captureUpdate: (CaptureUpdateAction as { NEVER: unknown }).NEVER }
@@ -1066,10 +1270,12 @@ export default function BoardView({ boardId }: { boardId: string }) {
       });
 
       if (latestElementsRef.current && latestElementsRef.current.length > 0) {
-        const safeElements = restoreElements(
-          latestElementsRef.current as unknown as Parameters<typeof restoreElements>[0],
-          null,
-        );
+        const safeElements = ensureBindableElements(
+          restoreElements(
+            latestElementsRef.current as unknown as Parameters<typeof restoreElements>[0],
+            null,
+          ),
+        ).elements;
         typedApi.updateScene({
           elements: safeElements,
           ...(CaptureUpdateAction && "NEVER" in CaptureUpdateAction
@@ -1105,12 +1311,13 @@ export default function BoardView({ boardId }: { boardId: string }) {
 
   return (
     <main
-      className="board-viewport"
+      className={`board-viewport ${isTeacher ? "board-role-teacher" : "board-role-student"}`}
+      data-theme={boardTheme}
       aria-label={RU_STRINGS.canvasAriaLabel}
       data-testid="board-viewport"
       data-scene-elements-count={sceneElementCount}
     >
-      {/* Top status bar with connection banner, nickname button, pen mode toggle, and .excalidraw file controls */}
+      {/* Top status bar with Undo/Redo, colors, connection status, and teacher-only controls */}
       <header className="board-top-bar" data-testid="board-top-bar">
         <div className="board-top-bar-left">
           {statusText && (
@@ -1124,6 +1331,29 @@ export default function BoardView({ boardId }: { boardId: string }) {
               <span>{statusText}</span>
             </div>
           )}
+
+          <div className="board-history-group" role="group" aria-label="История действий">
+            <button
+              type="button"
+              className="board-icon-btn"
+              onClick={() => triggerExcalidrawHistory("undo")}
+              title={RU_STRINGS.undoButtonTitle}
+              aria-label={RU_STRINGS.undoButtonLabel}
+              data-testid="board-undo-button"
+            >
+              ↶
+            </button>
+            <button
+              type="button"
+              className="board-icon-btn"
+              onClick={() => triggerExcalidrawHistory("redo")}
+              title={RU_STRINGS.redoButtonTitle}
+              aria-label={RU_STRINGS.redoButtonLabel}
+              data-testid="board-redo-button"
+            >
+              ↷
+            </button>
+          </div>
 
           {collaborators.length > 0 && (
             <div className="board-collab-dropdown-wrapper">
@@ -1170,30 +1400,76 @@ export default function BoardView({ boardId }: { boardId: string }) {
         </div>
 
         <div className="board-top-bar-right">
-          <button
-            type="button"
-            className={`board-top-chip ${isLeading ? "board-top-chip-active" : ""}`}
-            onClick={() => {
-              const nextLeading = !isLeading;
-              setIsLeading(nextLeading);
-              const liveState =
-                excalidrawApiRef.current?.getAppState?.() ?? latestAppStateRef.current;
-              const sX = typeof liveState.scrollX === "number" ? liveState.scrollX : scrollX;
-              const sY = typeof liveState.scrollY === "number" ? liveState.scrollY : scrollY;
-              const zObj = liveState.zoom as { value?: number } | undefined;
-              const zVal =
-                zObj && typeof zObj.value === "number" && zObj.value > 0 ? zObj.value : zoomValue;
-              lastBroadcastViewportRef.current = nextLeading
-                ? { scrollX: sX, scrollY: sY, zoom: zVal }
-                : null;
-              lastViewportBroadcastRef.current = Date.now();
-              collabClientRef.current?.sendViewportSync(nextLeading, sX, sY, zVal);
-            }}
-            data-testid="follow-mode-toggle"
-            title={isLeading ? RU_STRINGS.followModeToggleOff : RU_STRINGS.followModeToggleOn}
+          <div
+            className="board-color-picker"
+            role="group"
+            aria-label={RU_STRINGS.strokeColorsAriaLabel}
+            data-testid="board-color-picker"
           >
-            {isLeading ? RU_STRINGS.followModeToggleOff : RU_STRINGS.followModeToggleOn}
-          </button>
+            {CALM_STROKE_COLORS.map((c) => (
+              <button
+                key={c.hex}
+                type="button"
+                className={`board-color-swatch ${
+                  activeStrokeColor.toLowerCase() === c.hex ? "board-color-swatch-active" : ""
+                }`}
+                style={{ backgroundColor: c.hex }}
+                title={c.label}
+                aria-label={c.label}
+                onClick={() => handleSelectStrokeColor(c.hex)}
+                data-testid={`board-color-swatch-${c.hex.slice(1)}`}
+              />
+            ))}
+            <label
+              className="board-custom-color-wrap"
+              title={RU_STRINGS.customColorLabel}
+              aria-label={RU_STRINGS.customColorLabel}
+            >
+              <input
+                type="color"
+                className="board-custom-color-input"
+                value={/^#[0-9a-fA-F]{6}$/.test(activeStrokeColor) ? activeStrokeColor : "#1e1e1e"}
+                onChange={(e) => handleSelectStrokeColor(e.target.value)}
+                data-testid="board-custom-color-input"
+              />
+            </label>
+          </div>
+
+          {isTeacher && (
+            <button
+              type="button"
+              className={`board-top-chip ${isLeading ? "board-top-chip-active" : ""}`}
+              onClick={() => {
+                const nextLeading = !isLeading;
+                setIsLeading(nextLeading);
+                const liveState =
+                  excalidrawApiRef.current?.getAppState?.() ?? latestAppStateRef.current;
+                const sX = typeof liveState.scrollX === "number" ? liveState.scrollX : scrollX;
+                const sY = typeof liveState.scrollY === "number" ? liveState.scrollY : scrollY;
+                const zObj = liveState.zoom as { value?: number } | undefined;
+                const zVal =
+                  zObj && typeof zObj.value === "number" && zObj.value > 0 ? zObj.value : zoomValue;
+                const centerX = containerSize.width / (2 * zVal) - sX;
+                const centerY = containerSize.height / (2 * zVal) - sY;
+                lastBroadcastViewportRef.current = nextLeading
+                  ? { scrollX: sX, scrollY: sY, zoom: zVal }
+                  : null;
+                lastViewportBroadcastRef.current = Date.now();
+                collabClientRef.current?.sendViewportSync(
+                  nextLeading,
+                  sX,
+                  sY,
+                  zVal,
+                  centerX,
+                  centerY,
+                );
+              }}
+              data-testid="follow-mode-toggle"
+              title={isLeading ? RU_STRINGS.followModeToggleOff : RU_STRINGS.followModeToggleOn}
+            >
+              {isLeading ? RU_STRINGS.followModeToggleOff : RU_STRINGS.followModeToggleOn}
+            </button>
+          )}
           {savedNick && (
             <button
               type="button"
@@ -1216,32 +1492,36 @@ export default function BoardView({ boardId }: { boardId: string }) {
             {penMode ? RU_STRINGS.penModeActiveLabel : RU_STRINGS.penModeAutoLabel}
           </button>
 
-          <button
-            type="button"
-            className="board-top-chip"
-            onClick={handleSaveExcalidrawFile}
-            data-testid="save-excalidraw-button"
-          >
-            {RU_STRINGS.saveExcalidrawFileButton}
-          </button>
+          {isTeacher && (
+            <>
+              <button
+                type="button"
+                className="board-top-chip"
+                onClick={handleSaveExcalidrawFile}
+                data-testid="save-excalidraw-button"
+              >
+                {RU_STRINGS.saveExcalidrawFileButton}
+              </button>
 
-          <button
-            type="button"
-            className="board-top-chip"
-            onClick={() => fileInputRef.current?.click()}
-            data-testid="open-excalidraw-button"
-          >
-            {RU_STRINGS.openExcalidrawFileButton}
-          </button>
+              <button
+                type="button"
+                className="board-top-chip"
+                onClick={() => fileInputRef.current?.click()}
+                data-testid="open-excalidraw-button"
+              >
+                {RU_STRINGS.openExcalidrawFileButton}
+              </button>
 
-          <a
-            href="/teacher"
-            className="board-top-chip"
-            title={RU_STRINGS.goToTeacherCabinet}
-            data-testid="teacher-cabinet-link"
-          >
-            {RU_STRINGS.teacherCabinetTitle}
-          </a>
+              <a
+                href="/teacher"
+                className="board-top-chip"
+                title={RU_STRINGS.goToTeacherCabinet}
+                data-testid="teacher-cabinet-link"
+              >
+                {RU_STRINGS.teacherCabinetTitle}
+              </a>
+            </>
+          )}
         </div>
 
         <input
@@ -1277,16 +1557,12 @@ export default function BoardView({ boardId }: { boardId: string }) {
         </div>
       )}
 
-      {/* T5.1: Canvas navigation hint */}
-      <div className="board-canvas-hint" data-testid="board-canvas-hint">
-        {RU_STRINGS.canvasHint}
-      </div>
-
       {/* Canvas wrapper: pointer capture is scoped strictly to the canvas container so UI header and modal buttons are never blocked */}
       <div
         className="board-canvas-container"
         onPointerDownCapture={handleCanvasPointerDownCapture}
         onPointerMoveCapture={handleCanvasPointerMoveCapture}
+        onPointerUpCapture={handleCanvasPointerUpCapture}
         onPointerCancelCapture={handleCanvasPointerCancel}
         onPasteCapture={(e) => {
           const items = e.clipboardData?.items;
@@ -1408,16 +1684,26 @@ export default function BoardView({ boardId }: { boardId: string }) {
                   transform: `translate3d(${screenX.toFixed(1)}px, ${screenY.toFixed(1)}px, 0)`,
                 }}
               >
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill={cursor.color}
-                  stroke="#ffffff"
-                  strokeWidth="2"
-                >
-                  <path d="M4 3l16 7-7 2-2 7-7-16z" />
-                </svg>
+                {cursor.tool === "laser" ? (
+                  <span
+                    className="board-remote-laser-dot"
+                    style={{
+                      backgroundColor: cursor.color,
+                      color: cursor.color,
+                    }}
+                  />
+                ) : (
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill={cursor.color}
+                    stroke="#ffffff"
+                    strokeWidth="2"
+                  >
+                    <path d="M4 3l16 7-7 2-2 7-7-16z" />
+                  </svg>
+                )}
                 <span
                   className="board-remote-cursor-nick"
                   style={{ backgroundColor: cursor.color }}
@@ -1439,6 +1725,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
               penMode: false,
               penDetected: false,
               viewBackgroundColor: "transparent",
+              currentItemStrokeColor: "#1e1e1e",
               gridModeEnabled: false,
               objectsSnapModeEnabled: true,
             },
@@ -1499,6 +1786,38 @@ export default function BoardView({ boardId }: { boardId: string }) {
             }
 
             const curAppState = currentAppState as unknown as Record<string, unknown>;
+            const nextTheme = curAppState.theme === "dark" ? "dark" : "light";
+            setBoardTheme((prev) => (prev === nextTheme ? prev : nextTheme));
+
+            if (typeof curAppState.currentItemStrokeColor === "string") {
+              const nextColor = curAppState.currentItemStrokeColor;
+              setActiveStrokeColor((prev) => (prev === nextColor ? prev : nextColor));
+            }
+
+            // Ensure newly committed standalone text & image elements remain arrow-bindable
+            if (!isApplyingRemoteRef.current && typedElements !== lastCountedElementsRef.current) {
+              const bindResult = ensureBindableElements(typedElements, currentEditingTextId, false);
+              if (bindResult.changed) {
+                typedElements = bindResult.elements;
+                const seq = ++applyRemoteSeqRef.current;
+                isApplyingRemoteRef.current = true;
+                try {
+                  excalidrawApiRef.current?.updateScene({
+                    elements: bindResult.elements,
+                    ...(CaptureUpdateAction && "NEVER" in CaptureUpdateAction
+                      ? { captureUpdate: (CaptureUpdateAction as { NEVER: unknown }).NEVER }
+                      : {}),
+                  });
+                } finally {
+                  queueMicrotask(() => {
+                    if (applyRemoteSeqRef.current === seq) {
+                      isApplyingRemoteRef.current = false;
+                    }
+                  });
+                }
+              }
+            }
+
             const nextScrollX = typeof curAppState.scrollX === "number" ? curAppState.scrollX : 0;
             const nextScrollY = typeof curAppState.scrollY === "number" ? curAppState.scrollY : 0;
             const zObj = curAppState.zoom as { value?: number } | undefined;
@@ -1548,19 +1867,32 @@ export default function BoardView({ boardId }: { boardId: string }) {
                   scrollY: nextScrollY,
                   zoom: nextZoom,
                 };
-                collabClientRef.current?.sendViewportSync(true, nextScrollX, nextScrollY, nextZoom);
+                const centerX = containerSize.width / (2 * nextZoom) - nextScrollX;
+                const centerY = containerSize.height / (2 * nextZoom) - nextScrollY;
+                collabClientRef.current?.sendViewportSync(
+                  true,
+                  nextScrollX,
+                  nextScrollY,
+                  nextZoom,
+                  centerX,
+                  centerY,
+                );
               }
             }
 
             latestElementsRef.current = typedElements;
             latestAppStateRef.current = curAppState;
-            setSceneElementCount(typedElements.filter((el) => el.isDeleted !== true).length);
+            if (typedElements !== lastCountedElementsRef.current) {
+              lastCountedElementsRef.current = typedElements;
+              setSceneElementCount(typedElements.filter((el) => el.isDeleted !== true).length);
+            }
             if (!isApplyingRemoteRef.current) {
               collabClientRef.current?.queueSceneUpdate(typedElements);
             }
 
-            // T4: Upload any newly added local files (not yet uploaded to this board)
-            if (files) {
+            // T4: Upload any newly added local files (only when the files map reference changed)
+            if (files && files !== lastProcessedFilesRef.current) {
+              lastProcessedFilesRef.current = files;
               for (const [fId, fileObj] of Object.entries(files)) {
                 if (
                   /^[0-9a-f]{40}$/.test(fId) &&
@@ -1603,6 +1935,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
               payload.pointer.y,
               activePointerKindRef.current,
               tool,
+              payload.button,
             );
             if (payload.button === "up") {
               collabClientRef.current?.flushSceneOnPointerRelease(latestElementsRef.current);

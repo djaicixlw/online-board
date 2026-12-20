@@ -62,6 +62,7 @@ export function isExcalidrawUiTarget(target: unknown): boolean {
 export function shouldSuppressTouchOrPalmDrawing(
   event: PointerEventLike,
   penModeActive: boolean,
+  activeTouchCount = 1,
 ): boolean {
   if (event.pointerType === "pen" || event.pointerType === "mouse") {
     return false;
@@ -72,8 +73,8 @@ export function shouldSuppressTouchOrPalmDrawing(
       return false;
     }
 
-    // Never block secondary touch pointers so two-finger pinch-to-zoom and pan always work
-    if (event.isPrimary === false) {
+    // Never block secondary touch pointers or multi-touch pinch-to-zoom / two-finger pan gestures
+    if (event.isPrimary === false || activeTouchCount >= 2) {
       return false;
     }
 

@@ -56,6 +56,7 @@ export class CursorInterpolator {
         targetY: target.y,
         pointer: target.pointer ?? "mouse",
         tool: target.tool ?? "pointer",
+        button: target.button ?? "up",
         color: pickCollaboratorColor(target.client_id),
         updatedAt: nowMs,
       };
@@ -71,6 +72,9 @@ export class CursorInterpolator {
     }
     if (target.tool) {
       existing.tool = target.tool;
+    }
+    if (target.button) {
+      existing.button = target.button;
     }
     existing.updatedAt = nowMs;
     return { ...existing };

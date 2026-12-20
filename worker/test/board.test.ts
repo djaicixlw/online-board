@@ -820,4 +820,65 @@ describe("Task T1, T2.5, T2.5b & T2.5c: Board Room Durable Object, Pilot Access 
     );
     expect(followStopAfterLeave).toBeDefined();
   });
+
+  it("forwards cursor button state for laser trails and centerX/centerY in viewport_sync", async () => {
+    const harness = createBoardTestHarness(Board);
+    const teacher = await connectClient(harness, VALID_BOARD_ID, "Учитель");
+    const student = await connectClient(harness, VALID_BOARD_ID, "Ученик");
+
+    await teacher.board.webSocketMessage(
+      teacher.serverSocket,
+      JSON.stringify({ type: "hello", client_id: "t-1", nick: "Учитель" }),
+    );
+    await student.board.webSocketMessage(
+      student.serverSocket,
+      JSON.stringify({ type: "hello", client_id: "s-1", nick: "Ученик" }),
+    );
+    student.clientSocket.sentMessages.length = 0;
+
+    await teacher.board.webSocketMessage(
+      teacher.serverSocket,
+      JSON.stringify({
+        type: "cursor",
+        x: 120,
+        y: 240,
+        pointer: "pen",
+        tool: "laser",
+        button: "down",
+      }),
+    );
+    await teacher.board.webSocketMessage(
+      teacher.serverSocket,
+      JSON.stringify({
+        type: "viewport_sync",
+        active: true,
+        scrollX: 10,
+        scrollY: 20,
+        zoom: 1.25,
+        centerX: 500,
+        centerY: 300,
+      }),
+    );
+
+    const received = student.clientSocket.sentMessages.map(
+      (s) => JSON.parse(s) as Record<string, unknown>,
+    );
+    expect(received.find((m) => m.type === "cursor")).toMatchObject({
+      type: "cursor",
+      tool: "laser",
+      button: "down",
+      x: 120,
+      y: 240,
+    });
+    expect(received.find((m) => m.type === "viewport_sync")).toMatchObject({
+      type: "viewport_sync",
+      active: true,
+      centerX: 500,
+      centerY: 300,
+      zoom: 1.25,
+    });
+    expect(
+      (teacher.serverSocket.deserializeAttachment() as { isLeading?: boolean } | null)?.isLeading,
+    ).toBe(true);
+  });
 });

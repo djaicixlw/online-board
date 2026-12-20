@@ -15,6 +15,7 @@ export interface CollaboratorInfo {
 
 export type PointerKind = "mouse" | "pen" | "touch";
 export type CursorToolKind = "pointer" | "laser";
+export type CursorButtonState = "down" | "up";
 
 export interface HelloMessage {
   type: "hello";
@@ -49,6 +50,7 @@ export interface CursorMessage {
   y: number;
   pointer?: PointerKind | undefined;
   tool?: CursorToolKind | undefined;
+  button?: CursorButtonState | undefined;
 }
 
 export interface PingMessage {
@@ -77,6 +79,8 @@ export interface ViewportSyncMessage {
   scrollX?: number | undefined;
   scrollY?: number | undefined;
   zoom?: number | undefined;
+  centerX?: number | undefined;
+  centerY?: number | undefined;
 }
 
 export interface GetSnapshotMessage {
@@ -119,6 +123,7 @@ export interface RemoteCursorTarget {
   y: number;
   pointer?: PointerKind | undefined;
   tool?: CursorToolKind | undefined;
+  button?: CursorButtonState | undefined;
 }
 
 export interface InterpolatedCursor {
@@ -130,6 +135,7 @@ export interface InterpolatedCursor {
   targetY: number;
   pointer: PointerKind;
   tool: CursorToolKind;
+  button: CursorButtonState;
   color: string;
   updatedAt: number;
 }

@@ -2,6 +2,7 @@ export {
   BOARD_FULL_CLOSE_CODE,
   BoardCollabClient,
   CURSOR_SYNC_INTERVAL_MS,
+  LASER_SYNC_INTERVAL_MS,
   MAX_SCENE_UPDATE_BATCH_BYTES,
   PING_INTERVAL_MS,
   RECONNECT_BACKOFF_MS,
@@ -51,6 +52,8 @@ export {
   type StorageLike,
 } from "./nick.js";
 export {
+  BINDABLE_TRANSPARENT_BG,
+  ensureBindableElements,
   isValidFiniteElement,
   mergeSceneElements,
   protectImagesFromEraser,
@@ -62,6 +65,7 @@ export type {
   CollaboratorInfo,
   CollaboratorsMessage,
   ConnectionStatus,
+  CursorButtonState,
   CursorMessage,
   CursorToolKind,
   ExcalidrawElementLike,

@@ -18,8 +18,79 @@ export function isValidFiniteElement(el: unknown): el is ExcalidrawElementLike {
 }
 
 /**
+ * Nearly transparent solid background color (`alpha = 1/255`).
+ * Excalidraw 0.18 treats `"transparent"` or non-solid fills as hollow outlines that arrows cannot
+ * bind to from inside their bounds (`No(el) = fillStyle !== "solid" || isTransparent(bg)`).
+ * Using `#ffffff01` keeps images and standalone text visually transparent while enabling smooth
+ * arrow binding anywhere on the element.
+ */
+export const BINDABLE_TRANSPARENT_BG = "#ffffff01";
+
+/**
+ * Ensures non-deleted `image` and standalone `text` elements (without `containerId`) have
+ * `fillStyle: "solid"` and a non-transparent-to-Excalidraw background (`#ffffff01`) so arrows
+ * connect reliably to their interior and edges.
+ * Returns the original array reference with `changed: false` when nothing needs normalization.
+ */
+export function ensureBindableElements(
+  elements: readonly ExcalidrawElementLike[],
+  excludeId?: string | null,
+  bumpVersion = false,
+): { elements: readonly ExcalidrawElementLike[]; changed: boolean } {
+  let needsUpdate = false;
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (!el || el.isDeleted === true || el.id === excludeId) {
+      continue;
+    }
+    const isBindableCandidate = el.type === "image" || (el.type === "text" && !el.containerId);
+    if (!isBindableCandidate) {
+      continue;
+    }
+    const bg = el.backgroundColor;
+    if (bg === "transparent" || !bg || el.fillStyle !== "solid") {
+      needsUpdate = true;
+      break;
+    }
+  }
+
+  if (!needsUpdate) {
+    return { elements, changed: false };
+  }
+
+  const nowMs = bumpVersion ? Date.now() : 0;
+  const normalized = elements.map((el) => {
+    if (!el || el.isDeleted === true || el.id === excludeId) {
+      return el;
+    }
+    const isBindableCandidate = el.type === "image" || (el.type === "text" && !el.containerId);
+    if (!isBindableCandidate) {
+      return el;
+    }
+    const bg = el.backgroundColor;
+    if (bg === "transparent" || !bg || el.fillStyle !== "solid") {
+      const next: ExcalidrawElementLike = {
+        ...el,
+        backgroundColor: BINDABLE_TRANSPARENT_BG,
+        fillStyle: "solid",
+      };
+      if (bumpVersion) {
+        next.version = el.version + 1;
+        next.versionNonce = Math.floor(Math.random() * 2147483647);
+        next.updated = nowMs;
+      }
+      return next;
+    }
+    return el;
+  });
+
+  return { elements: normalized, changed: true };
+}
+
+/**
  * Protects live image elements from being erased by the Excalidraw eraser tool,
  * while strictly avoiding resurrection of previously deleted image tombstones.
+ * Uses a zero-allocation fast path when no deleted image is present.
  */
 export function protectImagesFromEraser(
   prevElements: readonly ExcalidrawElementLike[],
@@ -27,6 +98,19 @@ export function protectImagesFromEraser(
   activeToolType: string | undefined,
 ): { elements: readonly ExcalidrawElementLike[]; restoredAny: boolean } {
   if (activeToolType !== "eraser") {
+    return { elements: nextElements, restoredAny: false };
+  }
+
+  // Fast path: avoid Set allocation and array cloning when no image is currently deleted
+  let hasAnyDeletedImage = false;
+  for (let i = 0; i < nextElements.length; i++) {
+    const el = nextElements[i];
+    if (el && el.type === "image" && el.isDeleted === true) {
+      hasAnyDeletedImage = true;
+      break;
+    }
+  }
+  if (!hasAnyDeletedImage) {
     return { elements: nextElements, restoredAny: false };
   }
 

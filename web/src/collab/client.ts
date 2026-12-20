@@ -4,6 +4,7 @@ import { mergeSceneElements, VersionDiffTracker } from "./reconcile.js";
 import type {
   CollaboratorInfo,
   ConnectionStatus,
+  CursorButtonState,
   CursorToolKind,
   ExcalidrawElementLike,
   InterpolatedCursor,
@@ -15,6 +16,7 @@ import type {
 
 export const SCENE_SYNC_INTERVAL_MS = 50; // 20 Hz max
 export const CURSOR_SYNC_INTERVAL_MS = 60; // ~16 Hz max
+export const LASER_SYNC_INTERVAL_MS = 40; // 25 Hz max for smooth remote laser trails
 export const PING_INTERVAL_MS = 30_000; // 1 ping per 30s
 export const RECONNECT_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
 export const BOARD_FULL_CLOSE_CODE = 1013;
@@ -122,6 +124,7 @@ export class BoardCollabClient {
     y: number;
     pointer: PointerKind;
     tool: CursorToolKind;
+    button?: CursorButtonState | undefined;
   } | null = null;
 
   private lastSentCursor: {
@@ -129,6 +132,7 @@ export class BoardCollabClient {
     y: number;
     pointer: PointerKind;
     tool: CursorToolKind;
+    button?: CursorButtonState | undefined;
   } | null = null;
 
   private collaborators: CollaboratorInfo[] = [];
@@ -397,7 +401,14 @@ export class BoardCollabClient {
     );
   }
 
-  public sendViewportSync(active: boolean, scrollX: number, scrollY: number, zoom: number): void {
+  public sendViewportSync(
+    active: boolean,
+    scrollX: number,
+    scrollY: number,
+    zoom: number,
+    centerX?: number,
+    centerY?: number,
+  ): void {
     this.sendRaw(
       JSON.stringify({
         type: "viewport_sync",
@@ -405,6 +416,8 @@ export class BoardCollabClient {
         scrollX,
         scrollY,
         zoom,
+        ...(typeof centerX === "number" && Number.isFinite(centerX) ? { centerX } : {}),
+        ...(typeof centerY === "number" && Number.isFinite(centerY) ? { centerY } : {}),
       }),
     );
   }
@@ -471,6 +484,7 @@ export class BoardCollabClient {
     y: number,
     pointer: PointerKind = "mouse",
     tool: CursorToolKind = "pointer",
+    button?: CursorButtonState,
   ): void {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       return;
@@ -483,7 +497,8 @@ export class BoardCollabClient {
       this.lastSentCursor.x === roundedX &&
       this.lastSentCursor.y === roundedY &&
       this.lastSentCursor.tool === tool &&
-      this.lastSentCursor.pointer === pointer
+      this.lastSentCursor.pointer === pointer &&
+      this.lastSentCursor.button === button
     ) {
       // Clear any stale intermediate pendingCursor if cursor returned to lastSentCursor within the window (Review #7)
       this.pendingCursor = null;
@@ -491,28 +506,43 @@ export class BoardCollabClient {
       return;
     }
 
-    this.pendingCursor = { x: roundedX, y: roundedY, pointer, tool };
+    const isLaserEdge =
+      tool === "laser" &&
+      (button === "up" ||
+        this.lastSentCursor?.button !== button ||
+        this.lastSentCursor?.tool !== "laser");
+
+    this.pendingCursor = { x: roundedX, y: roundedY, pointer, tool, button };
 
     if (this.status !== "connected" || !this.ws || this.ws.readyState !== 1) {
       return;
     }
 
-    // If a scene_update batch is already scheduled in the current 100 ms window, skip duplicate cursor packet (Review #6)
+    // Laser start/stop transitions must flush immediately so remote trails never hang or miss points
+    if (isLaserEdge) {
+      this.clearCursorThrottleTimer();
+      this.flushCursorNow();
+      return;
+    }
+
+    // If a scene_update batch is already scheduled in the current window, skip duplicate cursor packet (Review #6)
     if (this.sceneBatchTimer !== null) {
       return;
     }
 
+    const intervalMs =
+      tool === "laser" && button === "down" ? LASER_SYNC_INTERVAL_MS : CURSOR_SYNC_INTERVAL_MS;
     const nowMs = this.now();
     const lastActivityAt = Math.max(this.lastCursorSentAt, this.lastSceneSentAt);
     const elapsed = nowMs - lastActivityAt;
 
-    if (elapsed >= CURSOR_SYNC_INTERVAL_MS && this.cursorThrottleTimer === null) {
+    if (elapsed >= intervalMs && this.cursorThrottleTimer === null) {
       this.flushCursorNow();
       return;
     }
 
     if (this.cursorThrottleTimer === null) {
-      const waitMs = Math.max(0, CURSOR_SYNC_INTERVAL_MS - elapsed);
+      const waitMs = Math.max(0, intervalMs - elapsed);
       this.cursorThrottleTimer = setTimeout(() => {
         this.cursorThrottleTimer = null;
         this.flushCursorNow();
@@ -541,7 +571,8 @@ export class BoardCollabClient {
       this.lastSentCursor.x === cursor.x &&
       this.lastSentCursor.y === cursor.y &&
       this.lastSentCursor.tool === cursor.tool &&
-      this.lastSentCursor.pointer === cursor.pointer
+      this.lastSentCursor.pointer === cursor.pointer &&
+      this.lastSentCursor.button === cursor.button
     ) {
       return;
     }
@@ -555,6 +586,7 @@ export class BoardCollabClient {
         y: cursor.y,
         pointer: cursor.pointer,
         tool: cursor.tool,
+        ...(cursor.button !== undefined ? { button: cursor.button } : {}),
       }),
     );
   }
@@ -684,6 +716,7 @@ export class BoardCollabClient {
           y: parsed.y,
           ...(parsed.pointer !== undefined ? { pointer: parsed.pointer } : {}),
           ...(parsed.tool !== undefined ? { tool: parsed.tool } : {}),
+          ...(parsed.button === "down" || parsed.button === "up" ? { button: parsed.button } : {}),
         },
         this.now(),
       );
