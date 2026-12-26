@@ -81,6 +81,8 @@ export interface ViewportSyncMessage {
   zoom?: number | undefined;
   centerX?: number | undefined;
   centerY?: number | undefined;
+  visibleWidth?: number | undefined;
+  visibleHeight?: number | undefined;
 }
 
 export interface GetSnapshotMessage {

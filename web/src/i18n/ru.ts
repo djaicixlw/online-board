@@ -41,7 +41,7 @@ export const RU_STRINGS = {
   penModeActiveLabel: "Режим пера: вкл",
   penModeAutoLabel: "Режим пера: авто",
   penModeToggleTitle:
-    "В режиме пера касания ладонью и пальцем не рисуют на холсте (работают только стилус и мышь)",
+    "Авто: пальцы и стилус работают свободно, ладонь блокируется во время письма стилусом. Вкл: рисование только стилусом.",
 
   // Scene file (.excalidraw) export, import, and server error banners
   saveExcalidrawFileButton: "Сохранить",

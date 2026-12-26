@@ -63,6 +63,7 @@ export function shouldSuppressTouchOrPalmDrawing(
   event: PointerEventLike,
   penModeActive: boolean,
   activeTouchCount = 1,
+  palmGuardEnabled = true,
 ): boolean {
   if (event.pointerType === "pen" || event.pointerType === "mouse") {
     return false;
@@ -78,10 +79,11 @@ export function shouldSuppressTouchOrPalmDrawing(
       return false;
     }
 
-    // Large contact area on primary touch indicates a palm resting on the screen
+    // Large contact area on primary touch indicates a palm resting on the screen while palm guard is active
     if (
-      (typeof event.width === "number" && event.width >= PALM_CONTACT_SIZE_THRESHOLD_PX) ||
-      (typeof event.height === "number" && event.height >= PALM_CONTACT_SIZE_THRESHOLD_PX)
+      palmGuardEnabled &&
+      ((typeof event.width === "number" && event.width >= PALM_CONTACT_SIZE_THRESHOLD_PX) ||
+        (typeof event.height === "number" && event.height >= PALM_CONTACT_SIZE_THRESHOLD_PX))
     ) {
       return true;
     }

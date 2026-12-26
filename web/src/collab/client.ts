@@ -16,7 +16,7 @@ import type {
 
 export const SCENE_SYNC_INTERVAL_MS = 50; // 20 Hz max
 export const CURSOR_SYNC_INTERVAL_MS = 60; // ~16 Hz max
-export const LASER_SYNC_INTERVAL_MS = 40; // 25 Hz max for smooth remote laser trails
+export const LASER_SYNC_INTERVAL_MS = 50; // 20 Hz max for smooth remote laser trails (under server 30 msg/s limit)
 export const PING_INTERVAL_MS = 30_000; // 1 ping per 30s
 export const RECONNECT_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
 export const BOARD_FULL_CLOSE_CODE = 1013;
@@ -408,6 +408,8 @@ export class BoardCollabClient {
     zoom: number,
     centerX?: number,
     centerY?: number,
+    visibleWidth?: number,
+    visibleHeight?: number,
   ): void {
     this.sendRaw(
       JSON.stringify({
@@ -418,6 +420,12 @@ export class BoardCollabClient {
         zoom,
         ...(typeof centerX === "number" && Number.isFinite(centerX) ? { centerX } : {}),
         ...(typeof centerY === "number" && Number.isFinite(centerY) ? { centerY } : {}),
+        ...(typeof visibleWidth === "number" && Number.isFinite(visibleWidth) && visibleWidth > 0
+          ? { visibleWidth }
+          : {}),
+        ...(typeof visibleHeight === "number" && Number.isFinite(visibleHeight) && visibleHeight > 0
+          ? { visibleHeight }
+          : {}),
       }),
     );
   }
@@ -506,11 +514,11 @@ export class BoardCollabClient {
       return;
     }
 
+    // Laser start/stop transitions flush immediately; hover moves stay throttled so we never flood the server rate limit
     const isLaserEdge =
-      tool === "laser" &&
-      (button === "up" ||
-        this.lastSentCursor?.button !== button ||
-        this.lastSentCursor?.tool !== "laser");
+      (tool === "laser" &&
+        (this.lastSentCursor?.tool !== "laser" || this.lastSentCursor?.button !== button)) ||
+      (this.lastSentCursor?.tool === "laser" && tool !== "laser");
 
     this.pendingCursor = { x: roundedX, y: roundedY, pointer, tool, button };
 

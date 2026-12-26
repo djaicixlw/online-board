@@ -1862,6 +1862,16 @@ export class Board extends DurableObject<Env> {
             ...(typeof msg.centerY === "number" && Number.isFinite(msg.centerY)
               ? { centerY: msg.centerY }
               : {}),
+            ...(typeof msg.visibleWidth === "number" &&
+            Number.isFinite(msg.visibleWidth) &&
+            msg.visibleWidth > 0
+              ? { visibleWidth: msg.visibleWidth }
+              : {}),
+            ...(typeof msg.visibleHeight === "number" &&
+            Number.isFinite(msg.visibleHeight) &&
+            msg.visibleHeight > 0
+              ? { visibleHeight: msg.visibleHeight }
+              : {}),
           }),
         );
         return;

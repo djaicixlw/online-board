@@ -638,7 +638,7 @@ describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency
     client.disconnect();
   });
 
-  it("shouldSuppressTouchOrPalmDrawing never blocks multi-touch tablet gestures", () => {
+  it("shouldSuppressTouchOrPalmDrawing never blocks multi-touch tablet gestures or wide Huawei fingers when palmGuardEnabled=false", () => {
     expect(
       shouldSuppressTouchOrPalmDrawing(
         { pointerType: "touch", isPrimary: true, width: 60, height: 60 },
@@ -651,7 +651,93 @@ describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency
         { pointerType: "touch", isPrimary: true, width: 60, height: 60 },
         false,
         1,
+        true,
       ),
     ).toBe(true);
+    expect(
+      shouldSuppressTouchOrPalmDrawing(
+        { pointerType: "touch", isPrimary: true, width: 64, height: 64 },
+        false,
+        1,
+        false,
+      ),
+    ).toBe(false);
+  });
+
+  it("throttles rapid 120Hz laser hover moves (button=up) so server rate limit cannot disconnect the socket", () => {
+    vi.useFakeTimers();
+    try {
+      interface FakeSocket extends WebSocketLike {
+        url: string;
+        sent: string[];
+        onmessage: ((ev: { data: string }) => void) | null;
+        onopen: ((ev: unknown) => void) | null;
+      }
+
+      let nowMs = 1_000;
+      let wsInstance: FakeSocket | null = null;
+      const client = new BoardCollabClient({
+        boardId: "TestBoardLaserFlood123",
+        clientId: "laser-hover",
+        nick: "Teacher",
+        now: () => nowMs,
+        getLocalElements: () => [],
+        onRemoteSceneApplied: () => {},
+        createWebSocket: (url) => {
+          const ws: FakeSocket = {
+            url,
+            readyState: 1,
+            onopen: null,
+            onmessage: null,
+            onclose: null,
+            onerror: null,
+            sent: [],
+            send: (d: string) => ws.sent.push(d),
+            close: vi.fn(),
+          };
+          wsInstance = ws;
+          return ws;
+        },
+      });
+
+      client.connect();
+      const ws = wsInstance as unknown as FakeSocket;
+      ws.onopen?.({});
+      ws.sent.length = 0;
+
+      // Simulate 120 Hz laser hover for 1 full second (120 events at 8ms spacing)
+      for (let i = 0; i < 120; i++) {
+        nowMs = 1_000 + i * 8;
+        client.queueCursorUpdate(100 + i * 2, 200 + i, "mouse", "laser", "up");
+        vi.advanceTimersByTime(8);
+      }
+
+      const hoverSent = ws.sent.filter((s) => s.includes('"cursor"'));
+      expect(hoverSent.length).toBeLessThanOrEqual(20);
+      expect(hoverSent.length).toBeGreaterThanOrEqual(10);
+
+      // Transition down <-> up still flushes immediately
+      ws.sent.length = 0;
+      nowMs += 4;
+      client.queueCursorUpdate(500, 400, "mouse", "laser", "down");
+      nowMs += 4;
+      client.queueCursorUpdate(505, 405, "mouse", "laser", "up");
+      expect(ws.sent.length).toBe(2);
+      expect(JSON.parse(ws.sent[0] ?? "{}")).toMatchObject({ button: "down" });
+      expect(JSON.parse(ws.sent[1] ?? "{}")).toMatchObject({ button: "up" });
+
+      // sendViewportSync carries visibleWidth and visibleHeight for 27" -> 11" aspect-fit Follow Mode
+      ws.sent.length = 0;
+      client.sendViewportSync(true, 10, 20, 1, 960, 540, 1920, 1080);
+      expect(JSON.parse(ws.sent[0] ?? "{}")).toMatchObject({
+        type: "viewport_sync",
+        visibleWidth: 1920,
+        visibleHeight: 1080,
+      });
+
+      client.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

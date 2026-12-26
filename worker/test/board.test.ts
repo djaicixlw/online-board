@@ -857,6 +857,8 @@ describe("Task T1, T2.5, T2.5b & T2.5c: Board Room Durable Object, Pilot Access 
         zoom: 1.25,
         centerX: 500,
         centerY: 300,
+        visibleWidth: 1920,
+        visibleHeight: 1080,
       }),
     );
 
@@ -875,6 +877,8 @@ describe("Task T1, T2.5, T2.5b & T2.5c: Board Room Durable Object, Pilot Access 
       active: true,
       centerX: 500,
       centerY: 300,
+      visibleWidth: 1920,
+      visibleHeight: 1080,
       zoom: 1.25,
     });
     expect(
