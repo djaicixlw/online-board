@@ -1329,8 +1329,21 @@ export default function BoardView({ boardId }: { boardId: string }) {
     const typedApi = api as ExcalidrawImperativeAPILike;
     excalidrawApiRef.current = typedApi;
 
-    // Replace default heavy palette & 3-option stroke width with unified board palette + 0.5px extra-thin width
-    registerUnifiedBoardActions(typedApi);
+    // Register unified palette & 0.5px stroke width AFTER Excalidraw's constructor finishes registerAll(bf)
+    queueMicrotask(() => {
+      if (excalidrawApiRef.current === typedApi) {
+        registerUnifiedBoardActions(typedApi);
+        typedApi.updateScene({
+          appState: {
+            currentItemStrokeColor: BOARD_STROKE_COLORS[0].hex,
+            currentItemStrokeWidth: 1,
+          },
+          ...(CaptureUpdateAction && "NEVER" in CaptureUpdateAction
+            ? { captureUpdate: (CaptureUpdateAction as { NEVER: unknown }).NEVER }
+            : {}),
+        });
+      }
+    });
 
     const seq = ++applyRemoteSeqRef.current;
     isApplyingRemoteRef.current = true;
