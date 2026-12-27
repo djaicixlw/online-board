@@ -57,6 +57,8 @@ import { PdfImportModal } from "./PdfImportModal.js";
 import { RemoteOverlays } from "./RemoteOverlays.js";
 import {
   computePdfPagePlacements,
+  PDF_PAGE_GAP_PX,
+  PDF_PAGE_WORLD_WIDTH,
   type PdfLayoutMode,
   type RenderedPdfPage,
 } from "../pdf/pdf-import.js";
@@ -1627,7 +1629,10 @@ export default function BoardView({ boardId }: { boardId: string }) {
       const viewW = rect?.width ?? window.innerWidth;
       const viewH = rect?.height ?? Math.max(200, window.innerHeight - 44);
 
-      const totalBlockWidth = layout === "grid2" && pages.length > 1 ? 720 * 2 + 36 : 720;
+      const totalBlockWidth =
+        layout === "grid2" && pages.length > 1
+          ? PDF_PAGE_WORLD_WIDTH * 2 + PDF_PAGE_GAP_PX
+          : PDF_PAGE_WORLD_WIDTH;
       const anchorX = viewW / 2 / curZoom - curScrollX - totalBlockWidth / 2;
       const anchorY = Math.max(40, viewH * 0.12) / curZoom - curScrollY;
 

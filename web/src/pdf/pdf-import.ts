@@ -2,13 +2,14 @@ import {
   blobToDataUrl,
   computeSha1Hex,
   MAX_FILE_BYTES,
-  MAX_IMAGE_DIMENSION,
   type CompressedImageResult,
 } from "../collab/files.js";
 
 export const MAX_PDF_FILE_BYTES = 50 * 1024 * 1024; // 50 MiB client-side input guard
 export const MAX_PDF_PAGES_PER_IMPORT = 25;
-export const PDF_PAGE_WORLD_WIDTH = 720;
+export const PDF_SHARP_MAX_DIMENSION = 2200; // Print-sharp math formulas & dense 2-column ЕГЭ sheets
+export const PDF_COMPACT_MAX_DIMENSION = 1400;
+export const PDF_PAGE_WORLD_WIDTH = 760;
 export const PDF_PAGE_GAP_PX = 36;
 
 export type PdfLayoutMode = "vertical" | "grid2";
@@ -201,7 +202,7 @@ export async function openPdfSession(file: File): Promise<OpenedPdfSession> {
     try {
       const baseViewport = page.getViewport({ scale: 1 });
       const baseMax = Math.max(baseViewport.width, baseViewport.height, 1);
-      const scale = Math.min(3.0, Math.max(0.5, targetMaxDim / baseMax));
+      const scale = Math.min(4.0, Math.max(0.5, targetMaxDim / baseMax));
       const viewport = page.getViewport({ scale });
 
       const canvas = document.createElement("canvas");
@@ -248,44 +249,63 @@ export async function openPdfSession(file: File): Promise<OpenedPdfSession> {
       pageNumber: number,
       quality: PdfQualityMode = "sharp",
     ): Promise<RenderedPdfPage> {
-      const maxDim = quality === "compact" ? 1200 : MAX_IMAGE_DIMENSION;
-      const { canvas, width, height } = await renderToCanvas(pageNumber, maxDim);
-      try {
-        let outBlob = await new Promise<Blob | null>((resolve) => {
-          canvas.toBlob(resolve, "image/webp", quality === "compact" ? 0.76 : 0.85);
-        });
-        let mimeType: "image/webp" | "image/jpeg" = "image/webp";
-
-        if (!outBlob || outBlob.type !== "image/webp") {
-          outBlob = await new Promise<Blob | null>((resolve) => {
-            canvas.toBlob(resolve, "image/jpeg", quality === "compact" ? 0.8 : 0.88);
+      const encodeCanvas = async (
+        targetMaxDim: number,
+        webpQ: number,
+        jpegQ: number,
+      ): Promise<RenderedPdfPage> => {
+        const { canvas, width, height } = await renderToCanvas(pageNumber, targetMaxDim);
+        try {
+          let outBlob = await new Promise<Blob | null>((resolve) => {
+            canvas.toBlob(resolve, "image/webp", webpQ);
           });
-          mimeType = "image/jpeg";
-        }
+          let mimeType: "image/webp" | "image/jpeg" = "image/webp";
 
-        if (!outBlob) {
-          throw new Error("pdf_render_failed");
-        }
+          if (!outBlob || outBlob.type !== "image/webp") {
+            outBlob = await new Promise<Blob | null>((resolve) => {
+              canvas.toBlob(resolve, "image/jpeg", jpegQ);
+            });
+            mimeType = "image/jpeg";
+          }
 
-        const arrayBuffer = await outBlob.arrayBuffer();
-        if (arrayBuffer.byteLength > MAX_FILE_BYTES) {
-          throw new Error("image_too_large");
-        }
+          if (!outBlob) {
+            throw new Error("pdf_render_failed");
+          }
 
-        const fileId = await computeSha1Hex(arrayBuffer);
-        const dataUrl = await blobToDataUrl(outBlob);
-        return {
-          pageNumber,
-          fileId,
-          mimeType,
-          arrayBuffer,
-          dataUrl,
-          width,
-          height,
-        };
-      } finally {
-        canvas.width = 0;
-        canvas.height = 0;
+          const arrayBuffer = await outBlob.arrayBuffer();
+          if (arrayBuffer.byteLength > MAX_FILE_BYTES) {
+            throw new Error("image_too_large");
+          }
+
+          const fileId = await computeSha1Hex(arrayBuffer);
+          const dataUrl = await blobToDataUrl(outBlob);
+          return {
+            pageNumber,
+            fileId,
+            mimeType,
+            arrayBuffer,
+            dataUrl,
+            width,
+            height,
+          };
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      };
+
+      const maxDim = quality === "compact" ? PDF_COMPACT_MAX_DIMENSION : PDF_SHARP_MAX_DIMENSION;
+      const webpQ = quality === "compact" ? 0.8 : 0.9;
+      const jpegQ = quality === "compact" ? 0.84 : 0.92;
+
+      try {
+        return await encodeCanvas(maxDim, webpQ, jpegQ);
+      } catch (err: unknown) {
+        // Graceful fallback if an unusually photo-heavy PDF page exceeds the 4 MiB per-file limit
+        if (err instanceof Error && err.message === "image_too_large" && quality === "sharp") {
+          return encodeCanvas(1600, 0.82, 0.86);
+        }
+        throw err;
       }
     },
 

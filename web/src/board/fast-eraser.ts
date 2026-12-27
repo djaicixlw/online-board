@@ -540,13 +540,13 @@ export function renderEraserOverlay(
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
-  // 1. Highlight elements marked for erasure (lightweight mask overlay)
+  // 1. Subtle neutral ghost veil over elements marked for erasure (calm, no loud colors)
   if (pendingItems.length > 0) {
     ctx.save();
-    ctx.fillStyle = isDark ? "rgba(244, 63, 94, 0.22)" : "rgba(225, 29, 72, 0.14)";
-    ctx.strokeStyle = isDark ? "rgba(251, 113, 133, 0.65)" : "rgba(225, 29, 72, 0.55)";
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([4, 3]);
+    ctx.fillStyle = isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(15, 23, 42, 0.05)";
+    ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.22)" : "rgba(100, 116, 139, 0.26)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
 
     for (let i = 0; i < pendingItems.length; i++) {
       const item = pendingItems[i];
