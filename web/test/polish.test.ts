@@ -10,6 +10,13 @@ import {
   type WebSocketLike,
 } from "../src/collab/index.js";
 import { shouldSuppressTouchOrPalmDrawing } from "../src/input/pen-guard.js";
+import {
+  buildErasableIndex,
+  commitErasedElements,
+  expandRelatedEraseIds,
+  findHitElementsAlongSegment,
+} from "../src/board/fast-eraser.js";
+import { computePdfPagePlacements, parsePageSelection } from "../src/pdf/pdf-import.js";
 
 describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency", () => {
   it("preserves in-progress editingTextElement during remote update merges", () => {
@@ -739,5 +746,166 @@ describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("fast spatial eraser hits freedraw/text/shapes while skipping images and locked elements", () => {
+    const elements: ExcalidrawElementLike[] = [
+      {
+        id: "img-pdf-1",
+        type: "image",
+        x: 0,
+        y: 0,
+        width: 500,
+        height: 700,
+        version: 1,
+        versionNonce: 1,
+        isDeleted: false,
+        locked: false,
+      },
+      {
+        id: "stroke-hit",
+        type: "freedraw",
+        x: 100,
+        y: 100,
+        width: 100,
+        height: 10,
+        strokeWidth: 1,
+        version: 2,
+        versionNonce: 2,
+        isDeleted: false,
+        locked: false,
+        points: [
+          [0, 0],
+          [50, 5],
+          [100, 0],
+        ],
+      },
+      {
+        id: "stroke-far",
+        type: "freedraw",
+        x: 800,
+        y: 800,
+        width: 100,
+        height: 10,
+        strokeWidth: 1,
+        version: 2,
+        versionNonce: 3,
+        isDeleted: false,
+        locked: false,
+        points: [
+          [0, 0],
+          [100, 0],
+        ],
+      },
+      {
+        id: "locked-box",
+        type: "rectangle",
+        x: 90,
+        y: 90,
+        width: 80,
+        height: 80,
+        backgroundColor: "#dbeafe",
+        version: 1,
+        versionNonce: 4,
+        isDeleted: false,
+        locked: true,
+      },
+      {
+        id: "container-rect",
+        type: "rectangle",
+        x: 250,
+        y: 90,
+        width: 100,
+        height: 60,
+        backgroundColor: "#dbeafe",
+        version: 1,
+        versionNonce: 5,
+        isDeleted: false,
+        locked: false,
+      },
+      {
+        id: "bound-txt",
+        type: "text",
+        x: 260,
+        y: 105,
+        width: 80,
+        height: 24,
+        containerId: "container-rect",
+        version: 1,
+        versionNonce: 6,
+        isDeleted: false,
+        locked: false,
+      },
+    ];
+
+    const index = buildErasableIndex(elements);
+    // Image and locked box must not even enter the erasable index
+    expect(index.map((i) => i.id)).not.toContain("img-pdf-1");
+    expect(index.map((i) => i.id)).not.toContain("locked-box");
+
+    // Swipe directly across stroke-hit and container-rect (both sitting on top of img-pdf-1)
+    const hits = findHitElementsAlongSegment(index, 120, 80, 120, 130, 10);
+    expect(hits).toContain("stroke-hit");
+    expect(hits).not.toContain("stroke-far");
+    expect(hits).not.toContain("img-pdf-1");
+
+    // Swipe across container-rect -> expandRelatedEraseIds includes bound-txt
+    const rectHits = findHitElementsAlongSegment(index, 260, 110, 300, 115, 10);
+    const expanded = expandRelatedEraseIds([...hits, ...rectHits], elements);
+    expect(expanded).toEqual(expect.arrayContaining(["stroke-hit", "container-rect", "bound-txt"]));
+
+    // Commit atomically deletes hit strokes/boxes and leaves img-pdf-1 and locked-box untouched
+    const committed = commitErasedElements(elements, new Set(expanded), 1_700_000_000_000);
+    expect(committed.erasedCount).toBe(3);
+    expect(committed.elements.find((e) => e.id === "img-pdf-1")?.isDeleted).toBe(false);
+    expect(committed.elements.find((e) => e.id === "locked-box")?.isDeleted).toBe(false);
+    expect(committed.elements.find((e) => e.id === "stroke-far")?.isDeleted).toBe(false);
+    expect(committed.elements.find((e) => e.id === "stroke-hit")?.isDeleted).toBe(true);
+    expect(committed.elements.find((e) => e.id === "stroke-hit")?.version).toBe(3);
+    expect(committed.elements.find((e) => e.id === "bound-txt")?.isDeleted).toBe(true);
+  });
+
+  it("parsePageSelection and computePdfPagePlacements handle ranges, truncation, and layouts", () => {
+    expect(parsePageSelection("1-3, 5, 8-7", 10)).toEqual({
+      pages: [1, 2, 3, 5, 7, 8],
+      truncated: false,
+      error: null,
+    });
+    expect(parsePageSelection("", 40).pages).toHaveLength(25);
+    expect(parsePageSelection("", 40).truncated).toBe(true);
+    expect(parsePageSelection("abc", 10).error).not.toBeNull();
+    expect(parsePageSelection("99", 10).error).not.toBeNull();
+
+    const vertical = computePdfPagePlacements(
+      [
+        { width: 1000, height: 1400 },
+        { width: 1000, height: 1400 },
+      ],
+      "vertical",
+      100,
+      50,
+      720,
+      36,
+    );
+    expect(vertical).toEqual([
+      { x: 100, y: 50, width: 720, height: 1008 },
+      { x: 100, y: 1094, width: 720, height: 1008 },
+    ]);
+
+    const grid2 = computePdfPagePlacements(
+      [
+        { width: 1000, height: 1400 },
+        { width: 1000, height: 1400 },
+        { width: 1000, height: 1400 },
+      ],
+      "grid2",
+      0,
+      0,
+      720,
+      36,
+    );
+    expect(grid2[0]).toEqual({ x: 0, y: 0, width: 720, height: 1008 });
+    expect(grid2[1]).toEqual({ x: 756, y: 0, width: 720, height: 1008 });
+    expect(grid2[2]).toEqual({ x: 0, y: 1044, width: 720, height: 1008 });
   });
 });

@@ -33,3 +33,31 @@ for (const distDir of candidateNodeModules) {
     break;
   }
 }
+
+// Copy self-hosted PDF.js worker, CMaps, and standard fonts (CSP-safe, loaded lazily on PDF import only)
+const candidatePdfjsRoots = [
+  resolve(webRoot, "node_modules/pdfjs-dist"),
+  resolve(repoRoot, "node_modules/pdfjs-dist"),
+];
+
+for (const pdfjsRoot of candidatePdfjsRoots) {
+  const workerSrc = resolve(pdfjsRoot, "build/pdf.worker.min.mjs");
+  if (existsSync(workerSrc)) {
+    const targetPdfjsDir = resolve(publicDir, "pdfjs");
+    mkdirSync(targetPdfjsDir, { recursive: true });
+    cpSync(workerSrc, resolve(targetPdfjsDir, "pdf.worker.min.mjs"));
+
+    const cmapsSrc = resolve(pdfjsRoot, "cmaps");
+    if (existsSync(cmapsSrc)) {
+      cpSync(cmapsSrc, resolve(targetPdfjsDir, "cmaps"), { recursive: true });
+    }
+
+    const fontsSrc = resolve(pdfjsRoot, "standard_fonts");
+    if (existsSync(fontsSrc)) {
+      cpSync(fontsSrc, resolve(targetPdfjsDir, "standard_fonts"), { recursive: true });
+    }
+
+    console.log(`[web] Copied self-hosted PDF.js worker & fonts from ${pdfjsRoot}`);
+    break;
+  }
+}

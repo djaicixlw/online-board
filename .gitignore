@@ -8,6 +8,7 @@ web/dist/
 worker/dist/
 web/public/fonts/
 web/public/excalidraw-assets/
+web/public/pdfjs/
 *.tsbuildinfo
 
 # Cloudflare Wrangler local state & secrets

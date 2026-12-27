@@ -44,7 +44,22 @@ import {
   shouldSuppressTouchOrPalmDrawing,
 } from "../input/pen-guard.js";
 import { BOARD_STROKE_COLORS, registerUnifiedBoardActions } from "./custom-actions.js";
+import {
+  buildErasableIndex,
+  commitErasedElements,
+  expandRelatedEraseIds,
+  findHitElementsAlongSegment,
+  renderEraserOverlay,
+  type ErasableItem,
+  type EraserTrailPoint,
+} from "./fast-eraser.js";
+import { PdfImportModal } from "./PdfImportModal.js";
 import { RemoteOverlays } from "./RemoteOverlays.js";
+import {
+  computePdfPagePlacements,
+  type PdfLayoutMode,
+  type RenderedPdfPage,
+} from "../pdf/pdf-import.js";
 
 interface ExcalidrawImperativeAPILike {
   updateScene: (sceneData: {
@@ -66,8 +81,9 @@ interface ExcalidrawImperativeAPILike {
 }
 
 const TEACHER_TOKEN_STORAGE_KEY = "board.teacherToken";
-const PEN_PALM_GUARD_WINDOW_MS = 1200;
+const PEN_PALM_GUARD_WINDOW_MS = 450;
 const STALE_TOUCH_POINTER_MS = 8000;
+const CURSOR_EXPIRY_POLL_MS = 5000;
 
 const wrappedReconcile: ReconcileElementsFn = (localElements, remoteElements, localAppState) => {
   const safeRemote = ensureBindableElements(
@@ -170,6 +186,9 @@ export default function BoardView({ boardId }: { boardId: string }) {
   const [isCollabDropdownOpen, setIsCollabDropdownOpen] = useState<boolean>(false);
   const [isTeacher, setIsTeacher] = useState<boolean>(false);
   const [boardTheme, setBoardTheme] = useState<"light" | "dark">("light");
+  const boardThemeRef = useRef<"light" | "dark">("light");
+  boardThemeRef.current = boardTheme;
+  const [pendingPdfFile, setPendingPdfFile] = useState<File | null>(null);
   const boardIdRef = useRef<string>(boardId);
   boardIdRef.current = boardId;
   const previousEditingTextIdRef = useRef<string | null>(null);
@@ -180,12 +199,44 @@ export default function BoardView({ boardId }: { boardId: string }) {
   const hasRemoteCursors = remoteCursors.length > 0;
   hasRemoteCursorsRef.current = hasRemoteCursors;
   const visualGridRef = useRef<HTMLDivElement | null>(null);
+  const lastGridStyleRef = useRef<{ scrollX: number; scrollY: number; zoom: number } | null>(null);
+  const eraserCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const isSpacePressedRef = useRef<boolean>(false);
+  const eraserStateRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    index: ErasableItem[];
+    indexById: Map<string, ErasableItem>;
+    pendingIds: Set<string>;
+    lastWorldX: number;
+    lastWorldY: number;
+    trail: EraserTrailPoint[];
+    rafId: number;
+    cleanupListeners: (() => void) | null;
+  }>({
+    active: false,
+    pointerId: null,
+    index: [],
+    indexById: new Map(),
+    pendingIds: new Set(),
+    lastWorldX: 0,
+    lastWorldY: 0,
+    trail: [],
+    rafId: 0,
+    cleanupListeners: null,
+  });
   const cursorRafIdRef = useRef<number>(0);
   const cursorRafPrevTimeRef = useRef<number>(0);
+  const cursorExpiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastProcessedFilesRef = useRef<unknown>(null);
   const lastCountedElementsRef = useRef<unknown>(null);
   const lastViewportBroadcastRef = useRef<number>(0);
   const lastBroadcastViewportRef = useRef<{
+    scrollX: number;
+    scrollY: number;
+    zoom: number;
+  } | null>(null);
+  const lastFollowerTargetRef = useRef<{
     scrollX: number;
     scrollY: number;
     zoom: number;
@@ -210,17 +261,26 @@ export default function BoardView({ boardId }: { boardId: string }) {
   const isApplyingRemoteRef = useRef<boolean>(false);
   const applyRemoteSeqRef = useRef<number>(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
 
   const syncViewportState = useCallback(
     (nextScrollX: number, nextScrollY: number, nextZoom: number) => {
-      // Update visual grid directly in DOM so solo pan/zoom causes zero React re-renders on weak tablets
+      // Update visual grid directly in DOM only when camera actually changed (zero DOM writes while drawing/erasing)
       const gridEl = visualGridRef.current;
-      if (gridEl) {
+      const prevGrid = lastGridStyleRef.current;
+      if (
+        gridEl &&
+        (!prevGrid ||
+          Math.abs(prevGrid.scrollX - nextScrollX) > 0.01 ||
+          Math.abs(prevGrid.scrollY - nextScrollY) > 0.01 ||
+          Math.abs(prevGrid.zoom - nextZoom) > 0.0001)
+      ) {
+        lastGridStyleRef.current = { scrollX: nextScrollX, scrollY: nextScrollY, zoom: nextZoom };
         const cell = 20 * nextZoom;
-        const posX = ((nextScrollX % cell) + cell) % cell;
-        const posY = ((nextScrollY % cell) + cell) % cell;
-        gridEl.style.backgroundPosition = `${posX}px ${posY}px`;
-        gridEl.style.backgroundSize = `${cell}px ${cell}px`;
+        const posX = (((nextScrollX * nextZoom) % cell) + cell) % cell;
+        const posY = (((nextScrollY * nextZoom) % cell) + cell) % cell;
+        gridEl.style.backgroundPosition = `${posX.toFixed(2)}px ${posY.toFixed(2)}px`;
+        gridEl.style.backgroundSize = `${cell.toFixed(2)}px ${cell.toFixed(2)}px`;
       }
 
       if (!hasRemoteCursorsRef.current) {
@@ -417,6 +477,11 @@ export default function BoardView({ boardId }: { boardId: string }) {
             nextScrollY = height / (2 * nextZoom) - msg.centerY;
           }
 
+          lastFollowerTargetRef.current = {
+            scrollX: nextScrollX,
+            scrollY: nextScrollY,
+            zoom: nextZoom,
+          };
           isApplyingFollowerSyncRef.current = true;
           if (followerSyncTimeoutRef.current !== null) {
             clearTimeout(followerSyncTimeoutRef.current);
@@ -438,10 +503,11 @@ export default function BoardView({ boardId }: { boardId: string }) {
           followerSyncTimeoutRef.current = setTimeout(() => {
             followerSyncTimeoutRef.current = null;
             isApplyingFollowerSyncRef.current = false;
-          }, 150);
+          }, 300);
         }
       } else if (msg.leader_id) {
         const leaderId = msg.leader_id;
+        lastFollowerTargetRef.current = null;
         setFollowingLeader((prev) => {
           if (prev && prev.leaderId === leaderId) {
             setIsDetached(false);
@@ -726,8 +792,12 @@ export default function BoardView({ boardId }: { boardId: string }) {
   }, []);
 
   // On-demand RAF cursor interpolation loop: only runs while remote cursors are moving/unsettled
-  // (0% idle CPU usage on weak tablets).
+  // (0% idle CPU usage on weak tablets), with a lightweight 5s expiry check so inactive cursors still fade out.
   const scheduleCursorRaf = useCallback(() => {
+    if (cursorExpiryTimerRef.current !== null) {
+      clearTimeout(cursorExpiryTimerRef.current);
+      cursorExpiryTimerRef.current = null;
+    }
     if (cursorRafIdRef.current !== 0) {
       return;
     }
@@ -743,6 +813,11 @@ export default function BoardView({ boardId }: { boardId: string }) {
         if (changed) {
           setRemoteCursors(cursors);
           cursorRafIdRef.current = window.requestAnimationFrame(tick);
+        } else if (cursors.length > 0 && cursorExpiryTimerRef.current === null) {
+          cursorExpiryTimerRef.current = setTimeout(() => {
+            cursorExpiryTimerRef.current = null;
+            scheduleCursorRaf();
+          }, CURSOR_EXPIRY_POLL_MS);
         }
       }
     };
@@ -754,6 +829,41 @@ export default function BoardView({ boardId }: { boardId: string }) {
       if (cursorRafIdRef.current !== 0) {
         window.cancelAnimationFrame(cursorRafIdRef.current);
         cursorRafIdRef.current = 0;
+      }
+      if (cursorExpiryTimerRef.current !== null) {
+        clearTimeout(cursorExpiryTimerRef.current);
+        cursorExpiryTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Track Spacebar state so Space+drag panning works even when our fast spatial eraser is active
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        isSpacePressedRef.current = true;
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        isSpacePressedRef.current = false;
+      }
+    };
+    const onBlur = () => {
+      isSpacePressedRef.current = false;
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlur);
+      const st = eraserStateRef.current;
+      st.cleanupListeners?.();
+      if (st.rafId !== 0) {
+        window.cancelAnimationFrame(st.rafId);
+        st.rafId = 0;
       }
     };
   }, []);
@@ -909,6 +1019,226 @@ export default function BoardView({ boardId }: { boardId: string }) {
     return map.size;
   };
 
+  const scheduleEraserOverlayRender = useCallback(() => {
+    const st = eraserStateRef.current;
+    if (st.rafId !== 0) {
+      return;
+    }
+    const tick = (nowPerf: number) => {
+      st.rafId = 0;
+      // Prune expired trail points (> 220ms)
+      let firstFresh = 0;
+      while (firstFresh < st.trail.length && nowPerf - (st.trail[firstFresh]?.t ?? 0) > 220) {
+        firstFresh++;
+      }
+      if (firstFresh > 0) {
+        st.trail.splice(0, firstFresh);
+      }
+
+      const canvas = eraserCanvasRef.current;
+      if (canvas) {
+        const appState = excalidrawApiRef.current?.getAppState?.() ?? latestAppStateRef.current;
+        const sX = typeof appState.scrollX === "number" ? appState.scrollX : 0;
+        const sY = typeof appState.scrollY === "number" ? appState.scrollY : 0;
+        const zObj = appState.zoom as { value?: number } | undefined;
+        const zVal = zObj && typeof zObj.value === "number" && zObj.value > 0 ? zObj.value : 1;
+
+        const pendingItems: ErasableItem[] = [];
+        for (const id of st.pendingIds) {
+          const item = st.indexById.get(id);
+          if (item) pendingItems.push(item);
+        }
+
+        renderEraserOverlay(
+          canvas,
+          st.trail,
+          pendingItems,
+          sX,
+          sY,
+          zVal,
+          boardThemeRef.current === "dark",
+          nowPerf,
+        );
+      }
+
+      if (st.active || st.trail.length > 0) {
+        st.rafId = window.requestAnimationFrame(tick);
+      }
+    };
+    st.rafId = window.requestAnimationFrame(tick);
+  }, []);
+
+  const cancelActiveEraser = useCallback(() => {
+    const st = eraserStateRef.current;
+    st.active = false;
+    st.pointerId = null;
+    st.pendingIds.clear();
+    st.trail.length = 0;
+    st.cleanupListeners?.();
+    st.cleanupListeners = null;
+    const canvas = eraserCanvasRef.current;
+    if (canvas) {
+      const ctx = canvas.getContext("2d");
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+    }
+  }, []);
+
+  const startFastEraserStroke = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const api = excalidrawApiRef.current;
+      const container = e.currentTarget;
+      if (!api || !container) {
+        return;
+      }
+
+      const rect = container.getBoundingClientRect();
+      const appState = api.getAppState?.() ?? latestAppStateRef.current;
+      const sX = typeof appState.scrollX === "number" ? appState.scrollX : 0;
+      const sY = typeof appState.scrollY === "number" ? appState.scrollY : 0;
+      const zObj = appState.zoom as { value?: number } | undefined;
+      const zoom = zObj && typeof zObj.value === "number" && zObj.value > 0 ? zObj.value : 1;
+
+      const toWorld = (clientX: number, clientY: number) => ({
+        wx: (clientX - rect.left) / zoom - sX,
+        wy: (clientY - rect.top) / zoom - sY,
+        lx: clientX - rect.left,
+        ly: clientY - rect.top,
+      });
+
+      const currentElements = api.getSceneElementsIncludingDeleted?.() ?? latestElementsRef.current;
+      const index = buildErasableIndex(currentElements);
+      const indexById = new Map<string, ErasableItem>();
+      for (const item of index) {
+        indexById.set(item.id, item);
+      }
+
+      const st = eraserStateRef.current;
+      st.cleanupListeners?.();
+      st.active = true;
+      st.pointerId = e.pointerId;
+      st.index = index;
+      st.indexById = indexById;
+      st.pendingIds.clear();
+
+      const startPt = toWorld(e.clientX, e.clientY);
+      st.lastWorldX = startPt.wx;
+      st.lastWorldY = startPt.wy;
+      st.trail.push({ x: startPt.lx, y: startPt.ly, t: performance.now() });
+
+      const radius = Math.max(8, 10 / zoom);
+      const markSegment = (ax: number, ay: number, bx: number, by: number, altKey: boolean) => {
+        const hits = findHitElementsAlongSegment(
+          st.index,
+          ax,
+          ay,
+          bx,
+          by,
+          radius,
+          altKey ? undefined : st.pendingIds,
+        );
+        if (hits.length === 0) return;
+        const expanded = expandRelatedEraseIds(hits, currentElements);
+        for (const id of expanded) {
+          if (altKey) {
+            st.pendingIds.delete(id);
+          } else {
+            st.pendingIds.add(id);
+          }
+        }
+      };
+
+      // Support single-click/tap erasing immediately on pointerdown
+      markSegment(startPt.wx, startPt.wy, startPt.wx, startPt.wy, e.altKey);
+      scheduleEraserOverlayRender();
+
+      const pointerId = e.pointerId;
+
+      const onMove = (ev: PointerEvent) => {
+        if (!st.active || ev.pointerId !== pointerId) return;
+        if (activeTouchPointersRef.current.size >= 2) {
+          cancelActiveEraser();
+          return;
+        }
+        const pt = toWorld(ev.clientX, ev.clientY);
+        st.trail.push({ x: pt.lx, y: pt.ly, t: performance.now() });
+        markSegment(st.lastWorldX, st.lastWorldY, pt.wx, pt.wy, ev.altKey);
+        st.lastWorldX = pt.wx;
+        st.lastWorldY = pt.wy;
+
+        collabClientRef.current?.queueCursorUpdate(
+          pt.wx,
+          pt.wy,
+          normalizePointerKind(ev.pointerType),
+          "pointer",
+          "down",
+        );
+        scheduleEraserOverlayRender();
+      };
+
+      const finishStroke = (ev: PointerEvent, commit: boolean) => {
+        if (!st.active || ev.pointerId !== pointerId) return;
+        st.active = false;
+        st.pointerId = null;
+        st.cleanupListeners?.();
+        st.cleanupListeners = null;
+
+        if (commit && st.pendingIds.size > 0) {
+          const liveElements =
+            api.getSceneElementsIncludingDeleted?.() ?? latestElementsRef.current;
+          const committed = commitErasedElements(liveElements, st.pendingIds);
+          if (committed.erasedCount > 0) {
+            const seq = ++applyRemoteSeqRef.current;
+            isApplyingRemoteRef.current = true;
+            try {
+              api.updateScene({
+                elements: committed.elements,
+                ...(CaptureUpdateAction && "IMMEDIATELY" in CaptureUpdateAction
+                  ? { captureUpdate: (CaptureUpdateAction as { IMMEDIATELY: unknown }).IMMEDIATELY }
+                  : {}),
+              });
+            } finally {
+              queueMicrotask(() => {
+                if (applyRemoteSeqRef.current === seq) {
+                  isApplyingRemoteRef.current = false;
+                }
+              });
+            }
+            const applied = api.getSceneElementsIncludingDeleted?.() ?? committed.elements;
+            latestElementsRef.current = applied;
+            lastCountedElementsRef.current = applied;
+            setSceneElementCount(applied.filter((el) => el.isDeleted !== true).length);
+            collabClientRef.current?.queueSceneUpdate(applied);
+            collabClientRef.current?.flushSceneOnPointerRelease(applied);
+          }
+        }
+
+        st.pendingIds.clear();
+        scheduleEraserOverlayRender();
+      };
+
+      const onUp = (ev: PointerEvent) => finishStroke(ev, true);
+      const onCancel = (ev: PointerEvent) => finishStroke(ev, false);
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape") {
+          cancelActiveEraser();
+        }
+      };
+
+      window.addEventListener("pointermove", onMove, { passive: true });
+      window.addEventListener("pointerup", onUp, true);
+      window.addEventListener("pointercancel", onCancel, true);
+      window.addEventListener("keydown", onKeyDown, true);
+
+      st.cleanupListeners = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp, true);
+        window.removeEventListener("pointercancel", onCancel, true);
+        window.removeEventListener("keydown", onKeyDown, true);
+      };
+    },
+    [cancelActiveEraser, scheduleEraserOverlayRender],
+  );
+
   const handleCanvasPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
     const kind = normalizePointerKind(e.pointerType);
     activePointerKindRef.current = kind;
@@ -924,6 +1254,10 @@ export default function BoardView({ boardId }: { boardId: string }) {
     }
 
     const touchCount = pruneAndCountTouches();
+    if (touchCount >= 2 && eraserStateRef.current.active) {
+      cancelActiveEraser();
+    }
+
     const recentPenActive = now - lastPenContactAtRef.current < PEN_PALM_GUARD_WINDOW_MS;
 
     // Auto mode: fingers & stylus work freely according to selected tool; 2 fingers ALWAYS pinch/pan like Miro;
@@ -945,6 +1279,28 @@ export default function BoardView({ boardId }: { boardId: string }) {
       )
     ) {
       e.stopPropagation();
+      return;
+    }
+
+    // Intercept Eraser strokes with our zero-lag spatial-indexed eraser (prevents 300ms Excalidraw hit-test spikes,
+    // keeps photos/PDFs 100% immune to dimming/deletion, and preserves single-step Undo + instant sync).
+    const activeToolType = (
+      (excalidrawApiRef.current?.getAppState?.() ?? latestAppStateRef.current) as {
+        activeTool?: { type?: string };
+      }
+    )?.activeTool?.type;
+
+    if (
+      activeToolType === "eraser" &&
+      e.button === 0 &&
+      !isSpacePressedRef.current &&
+      touchCount < 2 &&
+      !isExcalidrawUiTarget(e.target) &&
+      (!penMode || kind !== "touch")
+    ) {
+      e.stopPropagation();
+      e.preventDefault();
+      startFastEraserStroke(e);
     }
   };
 
@@ -1242,6 +1598,143 @@ export default function BoardView({ boardId }: { boardId: string }) {
     [boardId],
   );
 
+  const handleInsertPdfPages = useCallback(
+    async (pages: RenderedPdfPage[], layout: PdfLayoutMode) => {
+      const api = excalidrawApiRef.current;
+      if (!api || pages.length === 0) {
+        return;
+      }
+
+      const nowMs = Date.now();
+      api.addFiles?.(
+        pages.map((p) => ({
+          id: p.fileId,
+          dataURL: p.dataUrl,
+          mimeType: p.mimeType,
+          created: nowMs,
+        })),
+      );
+
+      const currentAppState = api.getAppState?.() ?? latestAppStateRef.current ?? {};
+      const curScrollX = typeof currentAppState.scrollX === "number" ? currentAppState.scrollX : 0;
+      const curScrollY = typeof currentAppState.scrollY === "number" ? currentAppState.scrollY : 0;
+      const zoomObj = currentAppState.zoom as { value?: number } | undefined;
+      const curZoom =
+        zoomObj && typeof zoomObj.value === "number" && zoomObj.value > 0 ? zoomObj.value : 1;
+
+      const container = document.querySelector(".board-canvas-container");
+      const rect = container?.getBoundingClientRect();
+      const viewW = rect?.width ?? window.innerWidth;
+      const viewH = rect?.height ?? Math.max(200, window.innerHeight - 44);
+
+      const totalBlockWidth = layout === "grid2" && pages.length > 1 ? 720 * 2 + 36 : 720;
+      const anchorX = viewW / 2 / curZoom - curScrollX - totalBlockWidth / 2;
+      const anchorY = Math.max(40, viewH * 0.12) / curZoom - curScrollY;
+
+      const placements = computePdfPagePlacements(pages, layout, anchorX, anchorY);
+      const rawImages = pages.map((page, idx) => {
+        const box = placements[idx] ?? { x: anchorX, y: anchorY, width: 720, height: 1018 };
+        return {
+          type: "image" as const,
+          id: `pdf-${Math.random().toString(36).substring(2, 10)}-${page.pageNumber}`,
+          fileId: page.fileId,
+          status: "saved" as const,
+          scale: [1, 1] as [number, number],
+          x: box.x,
+          y: box.y,
+          width: box.width,
+          height: box.height,
+          angle: 0,
+          strokeColor: "transparent",
+          backgroundColor: BINDABLE_TRANSPARENT_BG,
+          fillStyle: "solid",
+          strokeWidth: 1,
+          strokeStyle: "solid",
+          roughness: 0,
+          opacity: 100,
+          groupIds: [],
+          frameId: null,
+          roundness: null,
+          seed: Math.floor(Math.random() * 100000),
+          version: 1,
+          versionNonce: Math.floor(Math.random() * 100000),
+          isDeleted: false,
+          boundElements: null,
+          updated: nowMs,
+          link: null,
+          locked: false,
+        };
+      });
+
+      const restoredList = restoreElements(
+        rawImages as unknown as Parameters<typeof restoreElements>[0],
+        null,
+      ) as unknown as ExcalidrawElementLike[];
+
+      const current = (api.getSceneElementsIncludingDeleted?.() ??
+        latestElementsRef.current ??
+        []) as ExcalidrawElementLike[];
+      const nextElements = [...current, ...restoredList];
+
+      // Upload rendered PDF page images FIRST (in concurrent batches of 3) so peers receive
+      // instant 200 OK downloads with zero transient 404s when the scene elements arrive.
+      const activeBoardId = boardIdRef.current;
+      const concurrency = 3;
+      let cursor = 0;
+      const uploadedIds: string[] = [];
+      const uploadWorker = async () => {
+        while (cursor < pages.length) {
+          const page = pages[cursor++];
+          if (!page) continue;
+          try {
+            const uploaded = await uploadBoardFile(
+              activeBoardId,
+              page.fileId,
+              page.mimeType,
+              page.arrayBuffer,
+              () => setBannerError(RU_STRINGS.imageQuotaExceededError),
+            );
+            if (uploaded) {
+              uploadedIds.push(page.fileId);
+            }
+          } catch {
+            setBannerError(RU_STRINGS.imageUploadError);
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, pages.length) }, () => uploadWorker()),
+      );
+
+      latestElementsRef.current = nextElements;
+      lastCountedElementsRef.current = nextElements;
+      setSceneElementCount(nextElements.filter((el) => !el.isDeleted).length);
+
+      api.updateScene({
+        elements: nextElements,
+        ...(CaptureUpdateAction && "IMMEDIATELY" in CaptureUpdateAction
+          ? { captureUpdate: (CaptureUpdateAction as { IMMEDIATELY: unknown }).IMMEDIATELY }
+          : {}),
+      });
+      collabClientRef.current?.queueSceneUpdate(nextElements);
+      collabClientRef.current?.flushSceneOnPointerRelease(nextElements);
+      for (const fileId of uploadedIds) {
+        collabClientRef.current?.sendFileUploaded(fileId);
+      }
+    },
+    [],
+  );
+
+  const handlePdfFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) {
+      return;
+    }
+    setPendingPdfFile(file);
+  };
+
   useEffect(() => {
     const handleWindowPaste = (e: ClipboardEvent) => {
       const active = document.activeElement;
@@ -1329,12 +1822,36 @@ export default function BoardView({ boardId }: { boardId: string }) {
     const typedApi = api as ExcalidrawImperativeAPILike;
     excalidrawApiRef.current = typedApi;
 
-    // Register unified palette & 0.5px stroke width AFTER Excalidraw's constructor finishes registerAll(bf)
-    queueMicrotask(() => {
-      if (excalidrawApiRef.current === typedApi) {
-        registerUnifiedBoardActions(typedApi);
+    // Defer action registration and initial updateScene until after Excalidraw's _App finishes mounting
+    // (avoids calling setState inside _App constructor and guarantees unified actions override registerAll).
+    window.setTimeout(() => {
+      if (excalidrawApiRef.current !== typedApi) {
+        return;
+      }
+
+      registerUnifiedBoardActions(typedApi);
+
+      const seq = ++applyRemoteSeqRef.current;
+      isApplyingRemoteRef.current = true;
+      try {
+        const hasPendingElements = Boolean(
+          latestElementsRef.current && latestElementsRef.current.length > 0,
+        );
+        const safeElements = hasPendingElements
+          ? ensureBindableElements(
+              restoreElements(
+                latestElementsRef.current as unknown as Parameters<typeof restoreElements>[0],
+                null,
+              ),
+            ).elements
+          : undefined;
+
         typedApi.updateScene({
+          ...(safeElements ? { elements: safeElements } : {}),
           appState: {
+            gridModeEnabled: false,
+            objectsSnapModeEnabled: true,
+            viewBackgroundColor: "transparent",
             currentItemStrokeColor: BOARD_STROKE_COLORS[0].hex,
             currentItemStrokeWidth: 1,
           },
@@ -1342,64 +1859,37 @@ export default function BoardView({ boardId }: { boardId: string }) {
             ? { captureUpdate: (CaptureUpdateAction as { NEVER: unknown }).NEVER }
             : {}),
         });
-      }
-    });
 
-    const seq = ++applyRemoteSeqRef.current;
-    isApplyingRemoteRef.current = true;
-    try {
-      // T5.1: Smooth free drawing with smart object snapping (no rigid grid snap)
-      typedApi.updateScene({
-        appState: {
-          gridModeEnabled: false,
-          objectsSnapModeEnabled: true,
-          viewBackgroundColor: "transparent",
-          currentItemStrokeColor: BOARD_STROKE_COLORS[0].hex,
-          currentItemStrokeWidth: 1,
-        },
-        ...(CaptureUpdateAction && "NEVER" in CaptureUpdateAction
-          ? { captureUpdate: (CaptureUpdateAction as { NEVER: unknown }).NEVER }
-          : {}),
-      });
+        if (safeElements) {
+          const applied = typedApi.getSceneElementsIncludingDeleted?.() ?? safeElements;
+          latestElementsRef.current = applied;
+          collabClientRef.current?.versionTracker.markSynced(applied);
 
-      if (latestElementsRef.current && latestElementsRef.current.length > 0) {
-        const safeElements = ensureBindableElements(
-          restoreElements(
-            latestElementsRef.current as unknown as Parameters<typeof restoreElements>[0],
-            null,
-          ),
-        ).elements;
-        typedApi.updateScene({
-          elements: safeElements,
-          ...(CaptureUpdateAction && "NEVER" in CaptureUpdateAction
-            ? { captureUpdate: (CaptureUpdateAction as { NEVER: unknown }).NEVER }
-            : {}),
-        });
-        const applied = typedApi.getSceneElementsIncludingDeleted?.() ?? safeElements;
-        latestElementsRef.current = applied;
-        collabClientRef.current?.versionTracker.markSynced(applied);
-
-        // Check for image elements needing download on initial mount
-        const existingFiles = typedApi.getFiles?.() || {};
-        const needed: string[] = [];
-        for (const el of safeElements) {
-          if (!el.isDeleted && el.type === "image" && typeof el.fileId === "string" && el.fileId) {
-            if (!existingFiles[el.fileId]) {
+          const existingFiles = typedApi.getFiles?.() || {};
+          const needed: string[] = [];
+          for (const el of safeElements) {
+            if (
+              !el.isDeleted &&
+              el.type === "image" &&
+              typeof el.fileId === "string" &&
+              el.fileId &&
+              !existingFiles[el.fileId]
+            ) {
               needed.push(el.fileId);
             }
           }
+          if (needed.length > 0) {
+            downloadManagerRef.current?.requestFiles(needed);
+          }
         }
-        if (needed.length > 0) {
-          downloadManagerRef.current?.requestFiles(needed);
-        }
+      } finally {
+        queueMicrotask(() => {
+          if (applyRemoteSeqRef.current === seq) {
+            isApplyingRemoteRef.current = false;
+          }
+        });
       }
-    } finally {
-      queueMicrotask(() => {
-        if (applyRemoteSeqRef.current === seq) {
-          isApplyingRemoteRef.current = false;
-        }
-      });
-    }
+    }, 0);
   }, []);
 
   const handleExcalidrawChange = useCallback(
@@ -1408,9 +1898,12 @@ export default function BoardView({ boardId }: { boardId: string }) {
       currentAppState: unknown,
       files: Record<string, { dataURL?: string; mimeType?: string }> | null | undefined,
     ) => {
+      // Preserve whether THIS callback was triggered by remote sync vs a genuine local user edit
+      // so internal local fixups (eraser image protection / bindable normalization) never suppress sync.
+      const isRemoteOrigin = isApplyingRemoteRef.current;
       let typedElements = elements as readonly ExcalidrawElementLike[];
 
-      // Protect live images from eraser tool without resurrecting previously deleted image tombstones
+      // Defense-in-depth: protect live images if Excalidraw's built-in eraser ever runs
       const activeToolType = (currentAppState as { activeTool?: { type?: string } } | undefined)
         ?.activeTool?.type;
       const eraserResult = protectImagesFromEraser(
@@ -1447,7 +1940,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
       const wasEditingTextId = previousEditingTextIdRef.current;
       previousEditingTextIdRef.current = currentEditingTextId;
 
-      if (wasEditingTextId && !currentEditingTextId && !isApplyingRemoteRef.current) {
+      if (wasEditingTextId && !currentEditingTextId && !isRemoteOrigin) {
         collabClientRef.current?.queueSceneUpdate(typedElements);
         collabClientRef.current?.flushSceneOnPointerRelease(typedElements);
       }
@@ -1457,7 +1950,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
       setBoardTheme((prev) => (prev === nextTheme ? prev : nextTheme));
 
       // Eraser fast-path: skip bindable normalization, counting, and scene updates when elements are unchanged
-      if (activeToolType !== "eraser" && !isApplyingRemoteRef.current && elementsChanged) {
+      if (activeToolType !== "eraser" && !isRemoteOrigin && elementsChanged) {
         const bindResult = ensureBindableElements(typedElements, currentEditingTextId, false);
         if (bindResult.changed) {
           typedElements = bindResult.elements;
@@ -1487,24 +1980,35 @@ export default function BoardView({ boardId }: { boardId: string }) {
 
       syncViewportState(nextScrollX, nextScrollY, nextZoom);
 
-      // If follower manually moves or zooms the viewport beyond sub-pixel jitter, detach from the leader
+      // If follower manually moves or zooms the viewport beyond sub-pixel/rounding jitter, detach from the leader
       if (
         followingLeaderRef.current &&
         !isDetachedRef.current &&
         !isApplyingFollowerSyncRef.current
       ) {
-        const prevAppState = latestAppStateRef.current;
-        const prevScrollX = typeof prevAppState.scrollX === "number" ? prevAppState.scrollX : 0;
-        const prevScrollY = typeof prevAppState.scrollY === "number" ? prevAppState.scrollY : 0;
-        const prevZObj = prevAppState.zoom as { value?: number } | undefined;
-        const prevZoom =
-          prevZObj && typeof prevZObj.value === "number" && prevZObj.value > 0 ? prevZObj.value : 1;
-        if (
-          Math.abs(nextScrollX - prevScrollX) > 1 ||
-          Math.abs(nextScrollY - prevScrollY) > 1 ||
-          Math.abs(nextZoom - prevZoom) > 0.01
-        ) {
-          setIsDetached(true);
+        const target = lastFollowerTargetRef.current;
+        const matchesLeaderTarget =
+          target !== null &&
+          Math.abs(nextScrollX - target.scrollX) <= 2 &&
+          Math.abs(nextScrollY - target.scrollY) <= 2 &&
+          Math.abs(nextZoom - target.zoom) <= 0.02;
+
+        if (!matchesLeaderTarget) {
+          const prevAppState = latestAppStateRef.current;
+          const prevScrollX = typeof prevAppState.scrollX === "number" ? prevAppState.scrollX : 0;
+          const prevScrollY = typeof prevAppState.scrollY === "number" ? prevAppState.scrollY : 0;
+          const prevZObj = prevAppState.zoom as { value?: number } | undefined;
+          const prevZoom =
+            prevZObj && typeof prevZObj.value === "number" && prevZObj.value > 0
+              ? prevZObj.value
+              : 1;
+          if (
+            Math.abs(nextScrollX - prevScrollX) > 2 ||
+            Math.abs(nextScrollY - prevScrollY) > 2 ||
+            Math.abs(nextZoom - prevZoom) > 0.02
+          ) {
+            setIsDetached(true);
+          }
         }
       }
 
@@ -1549,7 +2053,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
       if (elementsChanged) {
         lastCountedElementsRef.current = typedElements;
         setSceneElementCount(typedElements.filter((el) => el.isDeleted !== true).length);
-        if (!isApplyingRemoteRef.current) {
+        if (!isRemoteOrigin) {
           collabClientRef.current?.queueSceneUpdate(typedElements);
         }
       }
@@ -1775,6 +2279,16 @@ export default function BoardView({ boardId }: { boardId: string }) {
               <button
                 type="button"
                 className="board-top-chip"
+                onClick={() => pdfInputRef.current?.click()}
+                title={RU_STRINGS.importPdfTitle}
+                data-testid="import-pdf-button"
+              >
+                {RU_STRINGS.importPdfButton}
+              </button>
+
+              <button
+                type="button"
+                className="board-top-chip"
                 onClick={handleSaveExcalidrawFile}
                 title={RU_STRINGS.saveExcalidrawFileTitle}
                 data-testid="save-excalidraw-button"
@@ -1812,6 +2326,14 @@ export default function BoardView({ boardId }: { boardId: string }) {
           onChange={handleOpenExcalidrawFileChange}
           data-testid="excalidraw-file-input"
         />
+        <input
+          ref={pdfInputRef}
+          type="file"
+          accept=".pdf,application/pdf"
+          className="board-hidden-file-input"
+          onChange={handlePdfFileInputChange}
+          data-testid="pdf-file-input"
+        />
       </header>
 
       {activeErrorText && (
@@ -1820,7 +2342,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
         </div>
       )}
 
-      {/* T5.1: Follow Mode active banner */}
+      {/* T5.1: Follow Mode active / re-attach banner */}
       {followingLeader && !isDetached && (
         <div className="board-follow-banner" data-testid="follow-mode-banner">
           <span>
@@ -1833,6 +2355,42 @@ export default function BoardView({ boardId }: { boardId: string }) {
             data-testid="follow-mode-detach-btn"
           >
             {RU_STRINGS.followModeDetach}
+          </button>
+        </div>
+      )}
+      {followingLeader && isDetached && (
+        <div
+          className="board-follow-banner board-follow-banner-detached"
+          data-testid="follow-mode-reattach-banner"
+        >
+          <button
+            type="button"
+            className="board-follow-detach-btn"
+            onClick={() => {
+              setIsDetached(false);
+              const target = lastFollowerTargetRef.current;
+              if (target) {
+                isApplyingFollowerSyncRef.current = true;
+                excalidrawApiRef.current?.updateScene({
+                  appState: {
+                    scrollX: target.scrollX,
+                    scrollY: target.scrollY,
+                    zoom: { value: target.zoom },
+                  },
+                });
+                syncViewportState(target.scrollX, target.scrollY, target.zoom);
+                if (followerSyncTimeoutRef.current !== null) {
+                  clearTimeout(followerSyncTimeoutRef.current);
+                }
+                followerSyncTimeoutRef.current = setTimeout(() => {
+                  followerSyncTimeoutRef.current = null;
+                  isApplyingFollowerSyncRef.current = false;
+                }, 300);
+              }
+            }}
+            data-testid="follow-mode-reattach-btn"
+          >
+            {RU_STRINGS.followModeReattach} {followingLeader.nick}
           </button>
         </div>
       )}
@@ -1879,6 +2437,15 @@ export default function BoardView({ boardId }: { boardId: string }) {
           const files = e.dataTransfer?.files;
           if (files && files.length > 0) {
             const file = files[0];
+            if (
+              file &&
+              (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf"))
+            ) {
+              e.preventDefault();
+              e.stopPropagation();
+              setPendingPdfFile(file);
+              return;
+            }
             if (file && file.type.startsWith("image/")) {
               e.preventDefault();
               e.stopPropagation();
@@ -1897,6 +2464,14 @@ export default function BoardView({ boardId }: { boardId: string }) {
             backgroundPosition: "0px 0px",
             backgroundSize: "20px 20px",
           }}
+        />
+
+        {/* Lightweight spatial-eraser trail & pending-deletion highlight overlay (zero Excalidraw static redraws) */}
+        <canvas
+          ref={eraserCanvasRef}
+          className="board-eraser-overlay"
+          aria-hidden="true"
+          data-testid="board-eraser-overlay"
         />
 
         <RemoteOverlays
@@ -1932,6 +2507,14 @@ export default function BoardView({ boardId }: { boardId: string }) {
           </WelcomeScreen>
         </Excalidraw>
       </div>
+
+      {pendingPdfFile && (
+        <PdfImportModal
+          file={pendingPdfFile}
+          onClose={() => setPendingPdfFile(null)}
+          onInsertPages={handleInsertPdfPages}
+        />
+      )}
 
       {/* Modal dialog for entering or changing the user's board nickname */}
       {isNickDialogOpen && (

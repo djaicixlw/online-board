@@ -1,5 +1,5 @@
 import { CaptureUpdateAction } from "@excalidraw/excalidraw";
-import type { ExcalidrawElementLike } from "../collab/index.js";
+import { BINDABLE_TRANSPARENT_BG, type ExcalidrawElementLike } from "../collab/index.js";
 
 export const BOARD_STROKE_COLORS = [
   { hex: "#1e293b", label: "Графитовый" },
@@ -173,7 +173,11 @@ export function registerUnifiedBoardActions(api: RegisterableApi): void {
                   title={swatch.label}
                   aria-label={swatch.label}
                   data-testid={`board-stroke-color-${swatch.hex.slice(1)}`}
-                  onClick={() => updateData({ currentItemStrokeColor: swatch.hex })}
+                  onClick={(e) => {
+                    updateData({ currentItemStrokeColor: swatch.hex });
+                    e.currentTarget.blur();
+                    document.querySelector<HTMLElement>(".excalidraw")?.focus();
+                  }}
                 />
               );
             })}
@@ -230,12 +234,14 @@ export function registerUnifiedBoardActions(api: RegisterableApi): void {
         typeof appState.currentItemBackgroundColor === "string"
           ? appState.currentItemBackgroundColor
           : "transparent";
-      const current = getSelectedActiveValue(
+      const rawCurrent = getSelectedActiveValue(
         elements,
         appState,
         (el) => (typeof el.backgroundColor === "string" ? el.backgroundColor : undefined),
         fallback,
       );
+      const current =
+        rawCurrent.toLowerCase() === BINDABLE_TRANSPARENT_BG ? "transparent" : rawCurrent;
       const customHex = /^#[0-9a-fA-F]{6}$/.test(current) ? current : "#dbeafe";
 
       return (
@@ -256,7 +262,11 @@ export function registerUnifiedBoardActions(api: RegisterableApi): void {
                   title={swatch.label}
                   aria-label={swatch.label}
                   data-testid={`board-bg-color-${isTransparent ? "transparent" : swatch.hex.slice(1)}`}
-                  onClick={() => updateData({ currentItemBackgroundColor: swatch.hex })}
+                  onClick={(e) => {
+                    updateData({ currentItemBackgroundColor: swatch.hex });
+                    e.currentTarget.blur();
+                    document.querySelector<HTMLElement>(".excalidraw")?.focus();
+                  }}
                 />
               );
             })}
@@ -331,7 +341,11 @@ export function registerUnifiedBoardActions(api: RegisterableApi): void {
                   aria-label={opt.label}
                   aria-pressed={isActive}
                   data-testid={opt.testId}
-                  onClick={() => updateData(opt.value)}
+                  onClick={(e) => {
+                    updateData(opt.value);
+                    e.currentTarget.blur();
+                    document.querySelector<HTMLElement>(".excalidraw")?.focus();
+                  }}
                 >
                   <span className="board-width-line" style={{ height: `${opt.lineHeight}px` }} />
                 </button>

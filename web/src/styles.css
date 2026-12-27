@@ -509,6 +509,222 @@ body,
     linear-gradient(to bottom, rgba(0, 0, 0, 0.07) 1px, transparent 1px);
 }
 
+.board-eraser-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 12;
+}
+
+.board-pdf-dialog {
+  max-width: 560px;
+  gap: 16px;
+}
+
+.board-pdf-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.board-pdf-filename {
+  margin-top: 4px;
+  max-width: 460px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-pdf-close-btn {
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-size: 22px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.board-pdf-close-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.board-pdf-loading {
+  padding: 24px 0;
+  font-size: 14px;
+  color: #475569;
+}
+
+.board-pdf-body {
+  display: grid;
+  grid-template-columns: 148px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.board-pdf-preview-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.board-pdf-thumb {
+  width: 100%;
+  height: auto;
+  max-height: 210px;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.board-pdf-thumb-caption {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.board-pdf-controls-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.board-pdf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.board-pdf-quick-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.board-pdf-chip {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.board-pdf-chip:hover:not(:disabled) {
+  background: #e2e8f0;
+}
+
+.board-pdf-toggle-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.board-pdf-option {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.board-pdf-option:hover:not(:disabled) {
+  background: #f8fafc;
+}
+
+.board-pdf-option-active {
+  background: #eef2ff;
+  border-color: #6366f1;
+  color: #312e81;
+}
+
+.board-pdf-hint {
+  margin: 0;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.board-pdf-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.board-pdf-progress-text {
+  font-size: 13px;
+  color: #334155;
+}
+
+.board-pdf-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.board-pdf-progress-bar {
+  height: 100%;
+  background: #4f46e5;
+  transition: width 0.15s ease;
+}
+
+.board-viewport[data-theme="dark"] .board-pdf-close-btn {
+  color: #a1a1aa;
+}
+
+.board-viewport[data-theme="dark"] .board-pdf-close-btn:hover {
+  background: #27272a;
+  color: #f4f4f5;
+}
+
+.board-viewport[data-theme="dark"] .board-pdf-thumb {
+  border-color: #3f3f46;
+  background: #27272a;
+}
+
+.board-viewport[data-theme="dark"] .board-pdf-chip,
+.board-viewport[data-theme="dark"] .board-pdf-option {
+  background: #27272a;
+  border-color: #3f3f46;
+  color: #e4e4e7;
+}
+
+.board-viewport[data-theme="dark"] .board-pdf-option-active {
+  background: #312e81;
+  border-color: #818cf8;
+  color: #e0e7ff;
+}
+
+.board-viewport[data-theme="dark"] .board-pdf-progress-text,
+.board-viewport[data-theme="dark"] .board-pdf-loading {
+  color: #d4d4d8;
+}
+
+.board-viewport[data-theme="dark"] .board-pdf-progress-track {
+  background: #3f3f46;
+}
+
+@media (max-width: 600px) {
+  .board-pdf-body {
+    grid-template-columns: 1fr;
+  }
+
+  .board-pdf-thumb {
+    max-height: 140px;
+  }
+}
+
 .board-offscreen-indicators-layer {
   position: absolute;
   inset: 0;

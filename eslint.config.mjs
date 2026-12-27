@@ -10,6 +10,7 @@ export default tseslint.config(
       "**/coverage/**",
       "web/public/fonts/**",
       "web/public/excalidraw-assets/**",
+      "web/public/pdfjs/**",
     ],
   },
   js.configs.recommended,

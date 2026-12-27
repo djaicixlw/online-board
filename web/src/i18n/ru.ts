@@ -121,6 +121,7 @@ export const RU_STRINGS = {
   followModeToggleOff: "Остановить показ",
   followModeBanner: "Вы следуете за",
   followModeDetach: "Открепиться",
+  followModeReattach: "Вернуться к",
   canvasHint: "Зум: колёсико мыши. Перемещение: колёсико-клик, Пробел или инструмент «Рука»",
   jumpToUserPrefix: "Перейти к",
 
@@ -131,6 +132,25 @@ export const RU_STRINGS = {
   redoButtonTitle: "Повторить (Ctrl+Shift+Z)",
   customColorLabel: "Выбрать любой цвет",
   strokeColorsAriaLabel: "Цвета линии",
+
+  // PDF Import & Annotation
+  importPdfButton: "PDF",
+  importPdfTitle: "Загрузить PDF на доску (страницы для решения поверх)",
+  pdfModalTitle: "Вставить PDF на доску",
+  pdfLoadingText: "Открываем PDF и считаем страницы…",
+  pdfOpenError: "Не удалось открыть PDF-файл. Проверьте, что файл не повреждён и без пароля.",
+  pdfTooLargeError: "PDF слишком большой (максимум 50 МБ).",
+  pdfRenderError: "Не удалось преобразовать страницы PDF. Попробуйте выбрать меньше страниц.",
+  pdfPagesLabel: "Какие страницы вставить (например, 1-5 или 1, 3, 6)",
+  pdfLayoutLabel: "Расположение на доске",
+  pdfLayoutVertical: "Столбцом вниз",
+  pdfLayoutGrid2: "Сеткой (по 2)",
+  pdfQualityLabel: "Качество страниц",
+  pdfQualitySharp: "Чёткий текст",
+  pdfQualityCompact: "Экономный",
+  pdfProgressPrefix: "Подготовка страницы",
+  pdfInsertButton: "Вставить на доску",
+  pdfImportingButton: "Вставляем…",
 } as const;
 
 export const RU = RU_STRINGS;
