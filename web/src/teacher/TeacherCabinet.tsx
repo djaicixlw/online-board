@@ -30,6 +30,30 @@ interface BoardItem {
 
 const STORAGE_KEY_TOKEN = "board.teacherToken";
 
+function readStoredToken(): string | null {
+  try {
+    return window.localStorage.getItem(STORAGE_KEY_TOKEN);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredToken(value: string): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY_TOKEN, value);
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
+}
+
+function clearStoredToken(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY_TOKEN);
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
+}
+
 function formatDate(ts: number): string {
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -45,11 +69,12 @@ function formatDateTime(ts: number | null | undefined): string {
 
 function studentInitial(nick: string): string {
   const trimmed = nick.trim();
-  return (trimmed[0] ?? "?").toUpperCase();
+  const first = Array.from(trimmed)[0];
+  return (first ?? "?").toUpperCase();
 }
 
 export default function TeacherCabinet() {
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem(STORAGE_KEY_TOKEN));
+  const [token, setToken] = useState<string | null>(() => readStoredToken());
   const [tokenInput, setTokenInput] = useState<string>("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [teacher, setTeacher] = useState<Teacher | null>(null);
@@ -63,11 +88,15 @@ export default function TeacherCabinet() {
   const [allBoards, setAllBoards] = useState<BoardItem[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Card action menu & inline rename states
   const [openMenuBoardId, setOpenMenuBoardId] = useState<string | null>(null);
+  const [menuFlipUp, setMenuFlipUp] = useState<boolean>(false);
   const [renamingBoardId, setRenamingBoardId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<string>("");
+  const [isSavingRename, setIsSavingRename] = useState<boolean>(false);
+  const [isMutatingBoard, setIsMutatingBoard] = useState<boolean>(false);
   const importTargetBoardIdRef = useRef<string | null>(null);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -82,15 +111,37 @@ export default function TeacherCabinet() {
   >([]);
   const [isLoadingBackups, setIsLoadingBackups] = useState<boolean>(false);
   const [isRestoring, setIsRestoring] = useState<boolean>(false);
+  const restoreFetchSeqRef = useRef<number>(0);
 
-  // Student notes debounced autosave state
+  // Student notes debounced autosave state (per-student timers & statuses to prevent cross-student clobbering)
   const [studentNotesDraft, setStudentNotesDraft] = useState<string>("");
-  const [studentNotesStatus, setStudentNotesStatus] = useState<string>("");
-  const studentNotesTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [studentNotesStatusById, setStudentNotesStatusById] = useState<Record<string, string>>({});
+  const studentNotesTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   // Board notes drafts
   const [boardNotesDrafts, setBoardNotesDrafts] = useState<Record<string, string>>({});
-  const boardNotesTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const boardNotesTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const clearAllTimers = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    for (const timer of studentNotesTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    studentNotesTimersRef.current.clear();
+    for (const timer of boardNotesTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    boardNotesTimersRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearAllTimers();
+    };
+  }, [clearAllTimers]);
 
   useEffect(() => {
     const prevTitle = document.title;
@@ -100,26 +151,49 @@ export default function TeacherCabinet() {
     };
   }, []);
 
-  // Close board action menu on outside click or Escape
+  // Close board action menu on outside pointerdown or Escape
   useEffect(() => {
     if (!openMenuBoardId) return;
-    const onDocClick = () => setOpenMenuBoardId(null);
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest(".board-more-wrapper")) {
+        return;
+      }
+      setOpenMenuBoardId(null);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setOpenMenuBoardId(null);
       }
     };
-    window.addEventListener("click", onDocClick);
+    window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("click", onDocClick);
+      window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [openMenuBoardId]);
 
+  // Close restore modal on Escape when not actively restoring
+  useEffect(() => {
+    if (!restoreModalBoard) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !isRestoring) {
+        e.preventDefault();
+        setRestoreModalBoard(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [restoreModalBoard, isRestoring]);
+
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
       setToastMessage((cur) => (cur === msg ? null : cur));
     }, 3000);
   }, []);
@@ -145,12 +219,22 @@ export default function TeacherCabinet() {
     let isMounted = true;
     authFetch("/api/me")
       .then(async (res) => {
-        if (!res.ok) {
-          throw new Error("Unauthorized");
+        if (res.status === 401 || res.status === 403) {
+          if (isMounted) {
+            clearStoredToken();
+            setToken(null);
+            setTeacher(null);
+            setAuthError(RU_STRINGS.teacherLoginError);
+          }
+          return;
         }
-        return res.json() as Promise<{ ok: boolean; teacher: Teacher }>;
-      })
-      .then((data) => {
+        if (!res.ok) {
+          if (isMounted) {
+            setAuthError(RU_STRINGS.networkErrorRetry);
+          }
+          return;
+        }
+        const data = (await res.json()) as { ok: boolean; teacher: Teacher };
         if (isMounted && data.ok) {
           setTeacher(data.teacher);
           setAuthError(null);
@@ -158,10 +242,7 @@ export default function TeacherCabinet() {
       })
       .catch(() => {
         if (isMounted) {
-          localStorage.removeItem(STORAGE_KEY_TOKEN);
-          setToken(null);
-          setTeacher(null);
-          setAuthError(RU_STRINGS.teacherLoginError);
+          setAuthError(RU_STRINGS.networkErrorRetry);
         }
       });
 
@@ -177,7 +258,12 @@ export default function TeacherCabinet() {
       const res = await authFetch(`/api/students?include_archived=${showArchived ? "1" : "0"}`);
       if (res.ok) {
         const data = (await res.json()) as { ok: boolean; students: Student[] };
-        setStudents(data.students || []);
+        const loaded = data.students || [];
+        setStudents(loaded);
+        setSelectedStudentId((cur) => {
+          if (!cur) return null;
+          return loaded.some((s) => s.id === cur) ? cur : null;
+        });
       }
     } catch {
       // Ignore network errors
@@ -199,11 +285,17 @@ export default function TeacherCabinet() {
         const data = (await res.json()) as { ok: boolean; boards: BoardItem[] };
         const items = data.boards || [];
         setAllBoards(items);
-        const drafts: Record<string, string> = {};
-        for (const b of items) {
-          drafts[b.id] = b.notes || "";
-        }
-        setBoardNotesDrafts(drafts);
+        setBoardNotesDrafts((prev) => {
+          const drafts: Record<string, string> = {};
+          for (const b of items) {
+            // Preserve dirty drafts whose debounce timer hasn't fired yet
+            drafts[b.id] =
+              boardNotesTimersRef.current.has(b.id) && b.id in prev
+                ? (prev[b.id] ?? b.notes ?? "")
+                : b.notes || "";
+          }
+          return drafts;
+        });
       }
     } catch {
       // Ignore network errors
@@ -267,15 +359,28 @@ export default function TeacherCabinet() {
     e.preventDefault();
     const cleanToken = tokenInput.trim();
     if (!cleanToken) return;
-    localStorage.setItem(STORAGE_KEY_TOKEN, cleanToken);
+    writeStoredToken(cleanToken);
+    setAuthError(null);
     setToken(cleanToken);
   };
 
   const handleLogout = () => {
-    localStorage.removeItem(STORAGE_KEY_TOKEN);
+    clearAllTimers();
+    clearStoredToken();
     setToken(null);
     setTeacher(null);
     setTokenInput("");
+    setAuthError(null);
+    setStudents([]);
+    setAllBoards([]);
+    setSelectedStudentId(null);
+    setSearchQuery("");
+    setStudentNotesDraft("");
+    setStudentNotesStatusById({});
+    setBoardNotesDrafts({});
+    setRestoreModalBoard(null);
+    setOpenMenuBoardId(null);
+    setRenamingBoardId(null);
   };
 
   const handleAddStudent = async (e: React.FormEvent) => {
@@ -294,57 +399,77 @@ export default function TeacherCabinet() {
         setSelectedStudentId(data.student.id);
         setNewStudentNick("");
         setIsAddingStudent(false);
+      } else {
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     } catch {
-      // Ignore
+      showToast(RU_STRINGS.boardActionErrorToast);
     }
   };
 
   const handleStudentNotesChange = (text: string) => {
     setStudentNotesDraft(text);
-    setStudentNotesStatus(RU_STRINGS.savingStatus);
-    if (studentNotesTimerRef.current) {
-      clearTimeout(studentNotesTimerRef.current);
-    }
     if (!selectedStudentId) return;
 
     const studentId = selectedStudentId;
-    studentNotesTimerRef.current = setTimeout(async () => {
+    setStudentNotesStatusById((prev) => ({ ...prev, [studentId]: RU_STRINGS.savingStatus }));
+    const prevTimer = studentNotesTimersRef.current.get(studentId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+    }
+    const timer = setTimeout(async () => {
+      studentNotesTimersRef.current.delete(studentId);
       try {
-        await authFetch(`/api/students/${studentId}`, {
+        const res = await authFetch(`/api/students/${studentId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ notes: text }),
         });
-        setStudentNotesStatus(RU_STRINGS.savedStatus);
+        if (!res.ok) {
+          setStudentNotesStatusById((prev) => ({ ...prev, [studentId]: "" }));
+          showToast(RU_STRINGS.boardActionErrorToast);
+          return;
+        }
+        setStudentNotesStatusById((prev) => ({ ...prev, [studentId]: RU_STRINGS.savedStatus }));
         setStudents((prev) => prev.map((s) => (s.id === studentId ? { ...s, notes: text } : s)));
       } catch {
-        setStudentNotesStatus("");
+        setStudentNotesStatusById((prev) => ({ ...prev, [studentId]: "" }));
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     }, 600);
+    studentNotesTimersRef.current.set(studentId, timer);
   };
 
   const handleToggleArchiveStudent = async (student: Student) => {
     const nextArchived = student.archived ? 0 : 1;
     try {
-      await authFetch(`/api/students/${student.id}`, {
+      const res = await authFetch(`/api/students/${student.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ archived: nextArchived }),
       });
-      loadStudents();
+      if (!res.ok) {
+        showToast(RU_STRINGS.boardActionErrorToast);
+        return;
+      }
+      if (nextArchived === 1 && !showArchived && selectedStudentId === student.id) {
+        setSelectedStudentId(null);
+      }
+      await loadStudents();
     } catch {
-      // Ignore
+      showToast(RU_STRINGS.boardActionErrorToast);
     }
   };
 
   const handleCreateBoardOneClick = async () => {
+    if (isMutatingBoard) return;
+    setIsMutatingBoard(true);
     const nowTs = Date.now();
     const dateStr = formatDate(nowTs);
     const selectedStudent = students.find((s) => s.id === selectedStudentId);
     const title = selectedStudent
       ? `${selectedStudent.nickname} — ${dateStr}`
-      : `Новая доска — ${dateStr}`;
+      : `${RU_STRINGS.createBoardOneClick} — ${dateStr}`;
 
     try {
       const res = await authFetch("/api/boards", {
@@ -367,9 +492,13 @@ export default function TeacherCabinet() {
         showToast(RU_STRINGS.boardCreatedToast);
         setAllBoards((prev) => [data.board, ...prev]);
         setBoardNotesDrafts((prev) => ({ ...prev, [data.board.id]: "" }));
+      } else {
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     } catch {
-      // Ignore
+      showToast(RU_STRINGS.boardActionErrorToast);
+    } finally {
+      setIsMutatingBoard(false);
     }
   };
 
@@ -395,11 +524,13 @@ export default function TeacherCabinet() {
   };
 
   const handleSubmitRenameBoard = async (board: BoardItem) => {
+    if (isSavingRename) return;
     const nextTitle = renameDraft.trim().slice(0, 100);
     if (!nextTitle || nextTitle === board.title) {
       handleCancelRenameBoard();
       return;
     }
+    setIsSavingRename(true);
     try {
       const res = await authFetch(`/api/boards/${board.id}`, {
         method: "PATCH",
@@ -417,12 +548,21 @@ export default function TeacherCabinet() {
     } catch {
       showToast(RU_STRINGS.boardRenameErrorToast);
     } finally {
-      handleCancelRenameBoard();
+      setIsSavingRename(false);
+      setRenamingBoardId((cur) => {
+        if (cur === board.id) {
+          setRenameDraft("");
+          return null;
+        }
+        return cur;
+      });
     }
   };
 
   const handleDuplicateBoard = async (board: BoardItem) => {
+    if (isMutatingBoard) return;
     setOpenMenuBoardId(null);
+    setIsMutatingBoard(true);
     try {
       const res = await authFetch("/api/boards", {
         method: "POST",
@@ -437,28 +577,40 @@ export default function TeacherCabinet() {
         const data = (await res.json()) as { ok: boolean; board: BoardItem };
         setAllBoards((prev) => [data.board, ...prev]);
         setBoardNotesDrafts((prev) => ({ ...prev, [data.board.id]: "" }));
-        showToast("Доска скопирована");
+        showToast(RU_STRINGS.boardDuplicatedToast);
+      } else {
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     } catch {
-      // Ignore
+      showToast(RU_STRINGS.boardActionErrorToast);
+    } finally {
+      setIsMutatingBoard(false);
     }
   };
 
   const handleDeleteBoard = async (boardId: string) => {
     setOpenMenuBoardId(null);
     if (!window.confirm(RU_STRINGS.deleteBoardConfirm)) return;
+    const pendingTimer = boardNotesTimersRef.current.get(boardId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      boardNotesTimersRef.current.delete(boardId);
+    }
     try {
       const res = await authFetch(`/api/boards/${boardId}`, { method: "DELETE" });
       if (res.ok) {
         setAllBoards((prev) => prev.filter((b) => b.id !== boardId));
+      } else {
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     } catch {
-      // Ignore
+      showToast(RU_STRINGS.boardActionErrorToast);
     }
   };
 
   const handleOpenRestoreModal = useCallback(
     async (b: BoardItem) => {
+      const seq = ++restoreFetchSeqRef.current;
       setOpenMenuBoardId(null);
       setRestoreModalBoard(b);
       setIsLoadingBackups(true);
@@ -466,6 +618,7 @@ export default function TeacherCabinet() {
       setGitBackupsList([]);
       try {
         const res = await authFetch(`/api/boards/${b.id}/backups`);
+        if (seq !== restoreFetchSeqRef.current) return;
         if (res.ok) {
           const data = (await res.json()) as {
             ok: boolean;
@@ -480,7 +633,9 @@ export default function TeacherCabinet() {
       } catch (err) {
         console.error("Error fetching backups:", err);
       } finally {
-        setIsLoadingBackups(false);
+        if (seq === restoreFetchSeqRef.current) {
+          setIsLoadingBackups(false);
+        }
       }
     },
     [authFetch],
@@ -547,27 +702,34 @@ export default function TeacherCabinet() {
 
   const handleBoardNotesChange = (boardId: string, text: string) => {
     setBoardNotesDrafts((prev) => ({ ...prev, [boardId]: text }));
-    if (boardNotesTimersRef.current[boardId]) {
-      clearTimeout(boardNotesTimersRef.current[boardId]);
+    const prevTimer = boardNotesTimersRef.current.get(boardId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
     }
-    boardNotesTimersRef.current[boardId] = setTimeout(async () => {
+    const timer = setTimeout(async () => {
+      boardNotesTimersRef.current.delete(boardId);
       try {
-        await authFetch(`/api/boards/${boardId}`, {
+        const res = await authFetch(`/api/boards/${boardId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ notes: text }),
         });
+        if (!res.ok) {
+          showToast(RU_STRINGS.boardActionErrorToast);
+          return;
+        }
         setAllBoards((prev) => prev.map((b) => (b.id === boardId ? { ...b, notes: text } : b)));
       } catch {
-        // Ignore
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     }, 600);
+    boardNotesTimersRef.current.set(boardId, timer);
   };
 
   // If not authenticated, show login form
   if (!teacher) {
     return (
-      <div className="teacher-login-container">
+      <main className="teacher-login-container">
         <div className="teacher-login-card">
           <div className="teacher-login-brand">
             <PoleLogo size={32} />
@@ -591,17 +753,24 @@ export default function TeacherCabinet() {
               placeholder={RU_STRINGS.teacherTokenPlaceholder}
               autoFocus
             />
-            {authError && <div className="teacher-error">{authError}</div>}
+            {authError && (
+              <div className="teacher-error" role="alert">
+                {authError}
+              </div>
+            )}
             <button type="submit" className="button-primary teacher-login-btn">
               {RU_STRINGS.teacherLoginButton}
             </button>
           </form>
         </div>
-      </div>
+      </main>
     );
   }
 
   const selectedStudent = selectedStudentId ? studentMap.get(selectedStudentId) : undefined;
+  const studentNotesStatus = selectedStudentId
+    ? (studentNotesStatusById[selectedStudentId] ?? "")
+    : "";
 
   return (
     <div className="teacher-cabinet">
@@ -654,6 +823,7 @@ export default function TeacherCabinet() {
               className="sidebar-add-btn"
               onClick={() => setIsAddingStudent((prev) => !prev)}
               aria-label={RU_STRINGS.addStudentButton}
+              aria-expanded={isAddingStudent}
               title={RU_STRINGS.addStudentButton}
             >
               +
@@ -666,17 +836,25 @@ export default function TeacherCabinet() {
                 type="text"
                 className="teacher-input-sm"
                 placeholder={RU_STRINGS.studentNickPlaceholder}
+                aria-label={RU_STRINGS.studentNickPlaceholder}
                 value={newStudentNick}
                 onChange={(e) => setNewStudentNick(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setIsAddingStudent(false);
+                  }
+                }}
                 autoFocus
               />
               <div className="add-student-actions">
                 <button type="submit" className="button-primary-sm">
-                  OK
+                  {RU_STRINGS.addButton}
                 </button>
                 <button
                   type="button"
                   className="button-secondary-sm"
+                  aria-label={RU_STRINGS.closeButtonAriaLabel}
                   onClick={() => setIsAddingStudent(false)}
                 >
                   ×
@@ -688,6 +866,7 @@ export default function TeacherCabinet() {
           <button
             type="button"
             className={`student-item student-item-all ${selectedStudentId === null ? "active" : ""}`}
+            aria-current={selectedStudentId === null ? "true" : undefined}
             onClick={() => setSelectedStudentId(null)}
             data-testid="filter-all-boards"
           >
@@ -700,74 +879,76 @@ export default function TeacherCabinet() {
           <ul className="students-list">
             {students.map((st) => {
               const count = boardCountByStudent.get(st.id) ?? 0;
+              const isSelected = st.id === selectedStudentId;
               return (
                 <li
                   key={st.id}
-                  className={`student-item ${st.id === selectedStudentId ? "active" : ""} ${
+                  className={`student-item ${isSelected ? "active" : ""} ${
                     st.archived ? "archived" : ""
                   }`}
-                  onClick={() => setSelectedStudentId(st.id)}
                 >
-                  <span className="student-main-meta">
-                    <span className="student-avatar" aria-hidden="true">
-                      {studentInitial(st.nickname)}
+                  <button
+                    type="button"
+                    className="student-select-btn"
+                    aria-current={isSelected ? "true" : undefined}
+                    onClick={() => setSelectedStudentId(st.id)}
+                  >
+                    <span className="student-main-meta">
+                      <span className="student-avatar" aria-hidden="true">
+                        {studentInitial(st.nickname)}
+                      </span>
+                      <span className="student-nick">{st.nickname}</span>
                     </span>
-                    <span className="student-nick">{st.nickname}</span>
-                  </span>
-                  <span className="student-right-meta">
                     <span className="student-count">{count}</span>
-                    <button
-                      type="button"
-                      className="archive-btn"
-                      title={
-                        st.archived
-                          ? RU_STRINGS.unarchiveStudentButton
-                          : RU_STRINGS.archiveStudentButton
-                      }
-                      aria-label={
-                        st.archived
-                          ? RU_STRINGS.unarchiveStudentButton
-                          : RU_STRINGS.archiveStudentButton
-                      }
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleToggleArchiveStudent(st);
-                      }}
-                    >
-                      {st.archived ? (
-                        <svg
-                          width="14"
-                          height="14"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.9"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-                          <path d="M3 3v5h5" />
-                        </svg>
-                      ) : (
-                        <svg
-                          width="14"
-                          height="14"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.9"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <rect x="3" y="4" width="18" height="4" rx="1" />
-                          <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8" />
-                          <path d="M10 12h4" />
-                        </svg>
-                      )}
-                    </button>
-                  </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="archive-btn"
+                    title={
+                      st.archived
+                        ? RU_STRINGS.unarchiveStudentButton
+                        : RU_STRINGS.archiveStudentButton
+                    }
+                    aria-label={
+                      st.archived
+                        ? RU_STRINGS.unarchiveStudentButton
+                        : RU_STRINGS.archiveStudentButton
+                    }
+                    onClick={() => handleToggleArchiveStudent(st)}
+                  >
+                    {st.archived ? (
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                        <path d="M3 3v5h5" />
+                      </svg>
+                    ) : (
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <rect x="3" y="4" width="18" height="4" rx="1" />
+                        <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8" />
+                        <path d="M10 12h4" />
+                      </svg>
+                    )}
+                  </button>
                 </li>
               );
             })}
@@ -787,12 +968,13 @@ export default function TeacherCabinet() {
           {selectedStudent && (
             <div className="student-notes-section">
               <div className="student-notes-header">
-                <h3>Заметка об ученике</h3>
+                <h3>{RU_STRINGS.studentNotesHeading}</h3>
                 {studentNotesStatus && <span className="save-status">{studentNotesStatus}</span>}
               </div>
               <textarea
                 className="teacher-textarea"
                 rows={3}
+                aria-label={RU_STRINGS.studentNotesHeading}
                 value={studentNotesDraft}
                 onChange={(e) => handleStudentNotesChange(e.target.value)}
                 placeholder={RU_STRINGS.studentNotesPlaceholder}
@@ -871,8 +1053,10 @@ export default function TeacherCabinet() {
                           <input
                             type="text"
                             className="board-rename-input"
+                            aria-label={RU_STRINGS.renameBoardButton}
                             value={renameDraft}
                             maxLength={100}
+                            disabled={isSavingRename}
                             autoFocus
                             data-testid={`board-rename-input-${b.id}`}
                             onChange={(e) => setRenameDraft(e.target.value)}
@@ -886,13 +1070,16 @@ export default function TeacherCabinet() {
                           <button
                             type="submit"
                             className="button-primary-sm"
+                            disabled={isSavingRename}
                             data-testid={`board-rename-save-${b.id}`}
                           >
-                            OK
+                            {RU_STRINGS.confirmButton}
                           </button>
                           <button
                             type="button"
                             className="button-secondary-sm"
+                            aria-label={RU_STRINGS.closeButtonAriaLabel}
+                            disabled={isSavingRename}
                             onClick={handleCancelRenameBoard}
                           >
                             ×
@@ -904,16 +1091,20 @@ export default function TeacherCabinet() {
                         </h3>
                       )}
 
-                      <span
-                        className={`board-backup-status ${b.last_backup_at ? "has-backup" : ""}`}
-                        title={
-                          b.last_backup_at ? new Date(b.last_backup_at).toLocaleString("ru-RU") : ""
-                        }
-                      >
-                        {b.last_backup_at
-                          ? `${RU_STRINGS.backupStatusPrefix} ${formatDateTime(b.last_backup_at)}`
-                          : formatDate(b.created_at)}
-                      </span>
+                      {!isRenaming && (
+                        <span
+                          className={`board-backup-status ${b.last_backup_at ? "has-backup" : ""}`}
+                          title={
+                            b.last_backup_at
+                              ? new Date(b.last_backup_at).toLocaleString("ru-RU")
+                              : ""
+                          }
+                        >
+                          {b.last_backup_at
+                            ? `${RU_STRINGS.backupStatusPrefix} ${formatDateTime(b.last_backup_at)}`
+                            : formatDate(b.created_at)}
+                        </span>
+                      )}
                     </div>
 
                     <div className="board-card-meta">
@@ -931,6 +1122,7 @@ export default function TeacherCabinet() {
                   <textarea
                     className="board-notes-input"
                     rows={2}
+                    aria-label={`${RU_STRINGS.boardNotesPlaceholder} (${b.title})`}
                     value={boardNotesDrafts[b.id] ?? b.notes ?? ""}
                     onChange={(e) => handleBoardNotesChange(b.id, e.target.value)}
                     placeholder={RU_STRINGS.boardNotesPlaceholder}
@@ -941,7 +1133,7 @@ export default function TeacherCabinet() {
                       <a
                         href={`/b/${b.id}`}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="button-primary-sm"
                       >
                         {RU_STRINGS.openBoardButton}
@@ -965,7 +1157,13 @@ export default function TeacherCabinet() {
                         data-testid={`board-more-btn-${b.id}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setOpenMenuBoardId((cur) => (cur === b.id ? null : b.id));
+                          if (openMenuBoardId === b.id) {
+                            setOpenMenuBoardId(null);
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setMenuFlipUp(rect.bottom + 210 > window.innerHeight);
+                          setOpenMenuBoardId(b.id);
                         }}
                       >
                         •••
@@ -973,7 +1171,7 @@ export default function TeacherCabinet() {
 
                       {isMenuOpen && (
                         <div
-                          className="board-more-menu"
+                          className={`board-more-menu ${menuFlipUp ? "board-more-menu-up" : ""}`}
                           role="menu"
                           data-testid={`board-more-menu-${b.id}`}
                           onClick={(e) => e.stopPropagation()}
@@ -1015,7 +1213,7 @@ export default function TeacherCabinet() {
                           >
                             {RU_STRINGS.importBoardButton}
                           </button>
-                          <div className="board-more-divider" />
+                          <div className="board-more-divider" role="separator" />
                           <button
                             type="button"
                             role="menuitem"
@@ -1045,9 +1243,21 @@ export default function TeacherCabinet() {
       </div>
 
       {restoreModalBoard && (
-        <div className="modal-backdrop">
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="restore-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isRestoring) {
+              setRestoreModalBoard(null);
+            }
+          }}
+        >
           <div className="modal-card">
-            <h2 className="modal-title">{RU_STRINGS.restoreModalTitle}</h2>
+            <h2 id="restore-modal-title" className="modal-title">
+              {RU_STRINGS.restoreModalTitle}
+            </h2>
             <p className="modal-subtitle">
               {RU_STRINGS.restoreModalSubtitle} ({restoreModalBoard.title})
             </p>
@@ -1060,7 +1270,7 @@ export default function TeacherCabinet() {
                     <div>
                       <strong>{formatDateTime(localBackupInfo.backed_up_at)}</strong>
                       <span className="restore-element-count">
-                        ({localBackupInfo.element_count} элементов)
+                        {RU_STRINGS.elementsCountPrefix} {localBackupInfo.element_count}
                       </span>
                     </div>
                     <button
@@ -1074,7 +1284,7 @@ export default function TeacherCabinet() {
                   </div>
                 ) : (
                   <p className="restore-empty-text">
-                    {isLoadingBackups ? "Загрузка..." : RU_STRINGS.noLocalBackupText}
+                    {isLoadingBackups ? RU_STRINGS.loadingText : RU_STRINGS.noLocalBackupText}
                   </p>
                 )}
               </div>
@@ -1105,7 +1315,7 @@ export default function TeacherCabinet() {
                   </div>
                 ) : (
                   <p className="restore-empty-text">
-                    {isLoadingBackups ? "Загрузка..." : RU_STRINGS.noGitBackupsText}
+                    {isLoadingBackups ? RU_STRINGS.loadingText : RU_STRINGS.noGitBackupsText}
                   </p>
                 )}
               </div>
@@ -1118,7 +1328,7 @@ export default function TeacherCabinet() {
                 disabled={isRestoring}
                 onClick={() => setRestoreModalBoard(null)}
               >
-                {RU_STRINGS.nickCancelButton}
+                {RU_STRINGS.closeButtonAriaLabel}
               </button>
             </div>
           </div>

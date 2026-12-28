@@ -210,6 +210,9 @@ export default function BoardView({ boardId }: { boardId: string }) {
   const handleSelectCanvasPattern = useCallback((next: CanvasPattern) => {
     setCanvasPattern(next);
     saveCanvasPattern(next);
+    excalidrawApiRef.current?.updateScene({
+      appState: { viewBackgroundColor: "transparent" },
+    });
   }, []);
   const boardIdRef = useRef<string>(boardId);
   boardIdRef.current = boardId;
@@ -765,29 +768,41 @@ export default function BoardView({ boardId }: { boardId: string }) {
   // and guarantee rel="noopener noreferrer" for any valid external anchors in the DOM.
   // Inspect only newly added HTML elements (skipping SVG laser/eraser trails) to avoid eraser lag.
   useEffect(() => {
+    const BLOCKED_DOMAINS = [
+      "twitter.com",
+      "x.com",
+      "discord.gg",
+      "plus.excalidraw.com",
+      "docs.excalidraw.com",
+      "youtube.com",
+      "youtu.be",
+    ];
+
     const sanitizeAnchor = (a: HTMLAnchorElement) => {
       try {
-        const rawHref = a.getAttribute("href") ?? "";
-        if (rawHref.startsWith("http://") || rawHref.startsWith("https://")) {
-          const parsed = new URL(rawHref, window.location.href);
-          if (parsed.origin !== window.location.origin) {
-            if (
-              parsed.hostname.includes("twitter.com") ||
-              parsed.hostname.includes("x.com") ||
-              parsed.hostname.includes("discord.gg") ||
-              parsed.hostname.includes("plus.excalidraw.com") ||
-              parsed.hostname.includes("docs.excalidraw.com") ||
-              parsed.hostname.includes("youtube.com") ||
-              parsed.hostname.includes("github.com/excalidraw")
-            ) {
-              a.remove();
-              return;
-            }
-            a.rel = "noopener noreferrer";
+        const rawHref = (a.getAttribute("href") ?? "").trim();
+        if (!rawHref) return;
+        const parsed = new URL(rawHref, window.location.href);
+        const protocol = parsed.protocol.toLowerCase();
+        if (protocol !== "http:" && protocol !== "https:" && protocol !== "mailto:") {
+          a.removeAttribute("href");
+          return;
+        }
+        const host = parsed.hostname.toLowerCase();
+        if (parsed.origin !== window.location.origin) {
+          const isBlockedHost = BLOCKED_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+          const isExcalidrawGithub =
+            host === "github.com" && parsed.pathname.toLowerCase().startsWith("/excalidraw");
+          if (isBlockedHost || isExcalidrawGithub) {
+            a.remove();
+            return;
           }
+          a.rel = "noopener noreferrer";
+        } else if (a.target === "_blank") {
+          a.rel = "noopener noreferrer";
         }
       } catch {
-        // ignore unparseable
+        a.removeAttribute("href");
       }
     };
 
@@ -804,6 +819,10 @@ export default function BoardView({ boardId }: { boardId: string }) {
     sanitizeSubtree(document);
     const observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
+        if (mutation.type === "attributes" && mutation.target instanceof HTMLAnchorElement) {
+          sanitizeAnchor(mutation.target);
+          continue;
+        }
         for (const node of mutation.addedNodes) {
           if (node instanceof HTMLElement) {
             sanitizeSubtree(node);
@@ -811,7 +830,12 @@ export default function BoardView({ boardId }: { boardId: string }) {
         }
       }
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["href", "target"],
+    });
     return () => observer.disconnect();
   }, []);
 
@@ -1460,9 +1484,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
       setSceneElementCount(merged.filter((el) => el.isDeleted !== true).length);
       excalidrawApiRef.current?.updateScene({
         elements: merged,
-        ...(imported.viewBackgroundColor
-          ? { appState: { viewBackgroundColor: imported.viewBackgroundColor } }
-          : {}),
+        appState: { viewBackgroundColor: "transparent" },
       });
       collabClientRef.current?.queueSceneUpdate(merged);
       collabClientRef.current?.flushSceneOnPointerRelease(merged);
@@ -1814,28 +1836,43 @@ export default function BoardView({ boardId }: { boardId: string }) {
   const activeErrorText = persistentBoardError ?? bannerError;
 
   const toggleCollabDropdown = useCallback(() => {
-    setIsCollabDropdownOpen((open) => {
-      if (open) {
-        return false;
-      }
-      const btn = collabButtonRef.current;
-      if (btn) {
-        const rect = btn.getBoundingClientRect();
-        const headerBottom = btn.closest("header")?.getBoundingClientRect().bottom ?? rect.bottom;
-        const maxLeft = Math.max(8, window.innerWidth - 200);
-        setCollabMenuPos({
-          top: Math.round(Math.max(rect.bottom, headerBottom) + 6),
-          left: Math.min(Math.max(8, Math.round(rect.left)), maxLeft),
-        });
-      }
-      return true;
-    });
-  }, []);
+    if (isCollabDropdownOpen) {
+      setIsCollabDropdownOpen(false);
+      return;
+    }
+    const btn = collabButtonRef.current;
+    if (btn) {
+      const rect = btn.getBoundingClientRect();
+      const headerBottom = btn.closest("header")?.getBoundingClientRect().bottom ?? rect.bottom;
+      const estimatedWidth = Math.min(260, Math.max(0, window.innerWidth - 16));
+      const maxLeft = Math.max(8, window.innerWidth - estimatedWidth - 8);
+      setCollabMenuPos({
+        top: Math.round(Math.max(rect.bottom, headerBottom) + 6),
+        left: Math.min(Math.max(8, Math.round(rect.left)), maxLeft),
+      });
+    }
+    setIsCollabDropdownOpen(true);
+  }, [isCollabDropdownOpen]);
+
+  // Close stale dropdown if all collaborators leave
+  useEffect(() => {
+    if (collaborators.length === 0 && isCollabDropdownOpen) {
+      setIsCollabDropdownOpen(false);
+    }
+  }, [collaborators.length, isCollabDropdownOpen]);
+
+  // Ensure dropdown closes whenever any modal opens (including drag-and-drop PDF)
+  useEffect(() => {
+    if (isHelpOpen || pendingPdfFile || isNickDialogOpen) {
+      setIsCollabDropdownOpen(false);
+    }
+  }, [isHelpOpen, pendingPdfFile, isNickDialogOpen]);
 
   useEffect(() => {
     if (!isCollabDropdownOpen) {
       return;
     }
+    const headerEl = collabButtonRef.current?.closest("header");
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (
@@ -1851,31 +1888,63 @@ export default function BoardView({ boardId }: { boardId: string }) {
         setIsCollabDropdownOpen(false);
       }
     };
-    const handleResize = () => {
+    const handleDismiss = () => {
       setIsCollabDropdownOpen(false);
     };
     window.addEventListener("pointerdown", handlePointerDown);
     window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("resize", handleResize);
+    window.addEventListener("resize", handleDismiss);
+    headerEl?.addEventListener("scroll", handleDismiss, { capture: true, passive: true });
     return () => {
       window.removeEventListener("pointerdown", handlePointerDown);
       window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("resize", handleResize);
+      window.removeEventListener("resize", handleDismiss);
+      headerEl?.removeEventListener("scroll", handleDismiss, { capture: true });
     };
   }, [isCollabDropdownOpen]);
 
+  // Intercept "?" shortcut to open Pole's Help modal instead of Excalidraw's stock dialog,
+  // and isolate keyboard shortcuts while Pole's Help modal is open.
   useEffect(() => {
-    if (!isHelpOpen) {
-      return;
-    }
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setIsHelpOpen(false);
+      if (isHelpOpen) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsHelpOpen(false);
+          return;
+        }
+        if (e.key !== "Tab" && !e.metaKey && !e.altKey) {
+          e.stopPropagation();
+        }
+        return;
+      }
+      if (isNickDialogOpen && savedNick && e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsNickDialogOpen(false);
+        return;
+      }
+      if (isNickDialogOpen || pendingPdfFile) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (!isEditable && e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsCollabDropdownOpen(false);
+        setIsHelpOpen(true);
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isHelpOpen]);
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
+  }, [isHelpOpen, isNickDialogOpen, pendingPdfFile, savedNick]);
 
   const { scrollX, scrollY, zoom: zoomValue } = viewport;
 
@@ -2236,7 +2305,11 @@ export default function BoardView({ boardId }: { boardId: string }) {
             </div>
           )}
 
-          <div className="board-history-group" role="group" aria-label="История действий">
+          <div
+            className="board-history-group"
+            role="group"
+            aria-label={RU_STRINGS.historyActionsAriaLabel}
+          >
             <button
               type="button"
               className="board-icon-btn"
@@ -2411,59 +2484,6 @@ export default function BoardView({ boardId }: { boardId: string }) {
         </div>
       )}
 
-      {/* T5.1: Follow Mode active / re-attach banner */}
-      {followingLeader && !isDetached && (
-        <div className="board-follow-banner" data-testid="follow-mode-banner">
-          <span>
-            {RU_STRINGS.followModeBanner} <strong>{followingLeader.nick}</strong>
-          </span>
-          <button
-            type="button"
-            className="board-follow-detach-btn"
-            onClick={() => setIsDetached(true)}
-            data-testid="follow-mode-detach-btn"
-          >
-            {RU_STRINGS.followModeDetach}
-          </button>
-        </div>
-      )}
-      {followingLeader && isDetached && (
-        <div
-          className="board-follow-banner board-follow-banner-detached"
-          data-testid="follow-mode-reattach-banner"
-        >
-          <button
-            type="button"
-            className="board-follow-detach-btn"
-            onClick={() => {
-              setIsDetached(false);
-              const target = lastFollowerTargetRef.current;
-              if (target) {
-                isApplyingFollowerSyncRef.current = true;
-                excalidrawApiRef.current?.updateScene({
-                  appState: {
-                    scrollX: target.scrollX,
-                    scrollY: target.scrollY,
-                    zoom: { value: target.zoom },
-                  },
-                });
-                syncViewportState(target.scrollX, target.scrollY, target.zoom);
-                if (followerSyncTimeoutRef.current !== null) {
-                  clearTimeout(followerSyncTimeoutRef.current);
-                }
-                followerSyncTimeoutRef.current = setTimeout(() => {
-                  followerSyncTimeoutRef.current = null;
-                  isApplyingFollowerSyncRef.current = false;
-                }, 300);
-              }
-            }}
-            data-testid="follow-mode-reattach-btn"
-          >
-            {RU_STRINGS.followModeReattach} {followingLeader.nick}
-          </button>
-        </div>
-      )}
-
       {/* Canvas wrapper: pointer capture is scoped strictly to the canvas container so UI header and modal buttons are never blocked */}
       <div
         className="board-canvas-container"
@@ -2530,11 +2550,60 @@ export default function BoardView({ boardId }: { boardId: string }) {
           data-pattern={canvasPattern}
           aria-hidden="true"
           data-testid="board-visual-grid"
-          style={{
-            backgroundPosition: "0px 0px",
-            backgroundSize: "20px 20px",
-          }}
         />
+
+        {/* T5.1: Follow Mode active / re-attach banner scoped inside canvas so it never overlaps the top bar */}
+        {followingLeader && !isDetached && (
+          <div className="board-follow-banner" data-testid="follow-mode-banner">
+            <span>
+              {RU_STRINGS.followModeBanner} <strong>{followingLeader.nick}</strong>
+            </span>
+            <button
+              type="button"
+              className="board-follow-detach-btn"
+              onClick={() => setIsDetached(true)}
+              data-testid="follow-mode-detach-btn"
+            >
+              {RU_STRINGS.followModeDetach}
+            </button>
+          </div>
+        )}
+        {followingLeader && isDetached && (
+          <div
+            className="board-follow-banner board-follow-banner-detached"
+            data-testid="follow-mode-reattach-banner"
+          >
+            <button
+              type="button"
+              className="board-follow-detach-btn"
+              onClick={() => {
+                setIsDetached(false);
+                const target = lastFollowerTargetRef.current;
+                if (target) {
+                  isApplyingFollowerSyncRef.current = true;
+                  excalidrawApiRef.current?.updateScene({
+                    appState: {
+                      scrollX: target.scrollX,
+                      scrollY: target.scrollY,
+                      zoom: { value: target.zoom },
+                    },
+                  });
+                  syncViewportState(target.scrollX, target.scrollY, target.zoom);
+                  if (followerSyncTimeoutRef.current !== null) {
+                    clearTimeout(followerSyncTimeoutRef.current);
+                  }
+                  followerSyncTimeoutRef.current = setTimeout(() => {
+                    followerSyncTimeoutRef.current = null;
+                    isApplyingFollowerSyncRef.current = false;
+                  }, 300);
+                }
+              }}
+              data-testid="follow-mode-reattach-btn"
+            >
+              {RU_STRINGS.followModeReattach} {followingLeader.nick}
+            </button>
+          </div>
+        )}
 
         {/* Lightweight spatial-eraser trail & pending-deletion highlight overlay (zero Excalidraw static redraws) */}
         <canvas
@@ -2615,6 +2684,8 @@ export default function BoardView({ boardId }: { boardId: string }) {
         <div
           ref={collabMenuRef}
           className="board-collab-dropdown-menu"
+          role="menu"
+          aria-label={RU_STRINGS.collaboratorsCountPrefix}
           style={{ top: collabMenuPos.top, left: collabMenuPos.left }}
           data-testid="collaborators-dropdown"
         >
@@ -2625,18 +2696,27 @@ export default function BoardView({ boardId }: { boardId: string }) {
               <button
                 key={c.client_id}
                 type="button"
+                role="menuitem"
                 className="board-collab-item"
+                disabled={!cursor}
                 onClick={() => {
                   if (cursor) {
                     handleJumpToUser(cursor.x, cursor.y);
+                    setIsCollabDropdownOpen(false);
                   }
-                  setIsCollabDropdownOpen(false);
                 }}
               >
-                <span style={{ color: userColor, fontWeight: 600 }}>{c.nick}</span>
+                <span className="board-collab-user">
+                  <span
+                    className="board-collab-dot"
+                    style={{ backgroundColor: userColor }}
+                    aria-hidden="true"
+                  />
+                  <span className="board-collab-nick">{c.nick}</span>
+                </span>
                 {cursor && (
-                  <span style={{ fontSize: 11, color: "var(--pole-text-muted)" }}>
-                    {RU_STRINGS.jumpToUserPrefix}
+                  <span style={{ fontSize: 11, color: "var(--pole-text-muted)", flexShrink: 0 }}>
+                    {RU_STRINGS.jumpToUserAction}
                   </span>
                 )}
               </button>
@@ -2669,6 +2749,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
               <button
                 type="button"
                 className="board-pdf-close-btn"
+                autoFocus
                 onClick={() => setIsHelpOpen(false)}
                 aria-label={RU_STRINGS.helpModalClose}
                 data-testid="pole-help-close"
@@ -2717,7 +2798,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
                   </li>
                   <li>
                     <span>{RU_STRINGS.helpToolHistory}</span>
-                    <kbd className="pole-help-kbd">Ctrl+Z / Shift+Z</kbd>
+                    <kbd className="pole-help-kbd">Ctrl+Z / Ctrl+Shift+Z</kbd>
                   </li>
                 </ul>
               </section>

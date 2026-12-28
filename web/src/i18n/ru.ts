@@ -15,6 +15,12 @@ export const RU_STRINGS = {
   canvasAriaLabel: "Холст онлайн-доски «Поле»",
   rootElementMissingError: "Корневой элемент #root не найден в DOM",
   loadingCanvas: "Загрузка холста…",
+  loadingCabinet: "Загрузка кабинета…",
+
+  // Chunk load ErrorBoundary (post-deploy skew recovery)
+  chunkErrorTitle: "Появилось обновление «Поля»",
+  chunkErrorDescription: "Перезагрузите страницу, чтобы открыть актуальную версию.",
+  reloadPageButton: "Обновить страницу",
 
   // Production root (/) and invalid board route (/b/:id) screens
   openTeacherBoardLinkTitle: "Вход на доску по ссылке",
@@ -72,14 +78,20 @@ export const RU_STRINGS = {
   teacherLoginTitle: "Вход в кабинет",
   teacherLoginSubtitle: "Введите секретный токен доступа к кабинету.",
   teacherTokenLabel: "Токен преподавателя",
-  teacherTokenPlaceholder: "Вставьте секретный токен...",
+  teacherTokenPlaceholder: "Вставьте секретный токен…",
   teacherLoginButton: "Войти",
   teacherLogoutButton: "Выйти",
   teacherLoginError: "Неверный токен доступа",
+  networkErrorRetry: "Нет связи с сервером. Проверьте подключение и попробуйте снова.",
+  boardActionErrorToast: "Не удалось выполнить действие. Попробуйте ещё раз.",
+  addButton: "Добавить",
+  confirmButton: "Сохранить",
+  closeButtonAriaLabel: "Закрыть",
   studentsTitle: "Ученики",
   addStudentButton: "+ Ученик",
   studentNickPlaceholder: "Имя или ник ученика",
-  studentNotesPlaceholder: "Заметки к ученику (класс, расписание, цели)...",
+  studentNotesHeading: "Заметка об ученике",
+  studentNotesPlaceholder: "Заметки к ученику (класс, расписание, цели)…",
   showArchivedStudents: "Показать архив",
   hideArchivedStudents: "Скрыть архив",
   archiveStudentButton: "В архив",
@@ -98,14 +110,17 @@ export const RU_STRINGS = {
   boardRenameErrorToast: "Не удалось переименовать доску.",
   linkCopiedToast: "Ссылка скопирована!",
   duplicateBoardButton: "Дублировать",
+  boardDuplicatedToast: "Доска скопирована",
   deleteBoardButton: "Удалить",
   deleteBoardConfirm:
     "Вы уверены, что хотите удалить эту доску? Все активные подключения будут закрыты.",
-  boardNotesPlaceholder: "Заметки к уроку и домашнее задание...",
+  boardNotesPlaceholder: "Заметки к уроку и домашнее задание…",
   noBoardsMessage: "Досок пока нет. Нажмите «+ Новая доска».",
   noBoardsSearchMessage: "По запросу ничего не найдено.",
-  savingStatus: "Сохранение...",
+  savingStatus: "Сохранение…",
   savedStatus: "Сохранено",
+  loadingText: "Загрузка…",
+  elementsCountPrefix: "Элементов:",
   goToTeacherCabinet: "Перейти в кабинет преподавателя",
 
   // Backups and Restore (T5)
@@ -134,8 +149,10 @@ export const RU_STRINGS = {
   followModeReattach: "Вернуться к",
   canvasHint: "Зум: колёсико мыши. Перемещение: колёсико-клик, Пробел или инструмент «Рука»",
   jumpToUserPrefix: "Перейти к",
+  jumpToUserAction: "Перейти",
 
   // History, Colors & Tablet UX
+  historyActionsAriaLabel: "История действий",
   undoButtonLabel: "Назад",
   undoButtonTitle: "Отменить (Ctrl+Z)",
   redoButtonLabel: "Вперёд",
@@ -185,7 +202,7 @@ export const RU_STRINGS = {
   helpToolHistory: "Отмена / Повтор",
   helpFilesTitle: "Картинки и PDF",
   helpFilesPaste: "Вставить картинку: Ctrl+V или перетащить на холст",
-  helpFilesPdf: "Загрузить PDF: кнопка «PDF» в верхней панели (у учителя)",
+  helpFilesPdf: "Загрузить PDF: кнопка «PDF» в верхней панели (у преподавателя)",
   helpFilesDelete: "Удалить фото или страницу PDF: выделите и нажмите Delete",
 } as const;
 

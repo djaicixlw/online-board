@@ -179,9 +179,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 4px;
   width: 100%;
   box-sizing: border-box;
-  padding: 8px 10px;
+  padding: 4px 6px;
   border-radius: 8px;
   cursor: pointer;
   background-color: transparent;
@@ -190,6 +191,26 @@
   font-size: 14px;
   text-align: left;
   transition: background-color 0.14s ease;
+}
+
+.student-item-all {
+  padding: 8px 10px;
+}
+
+.student-select-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .student-item:hover {
@@ -426,7 +447,7 @@
 
 .boards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: 16px;
 }
 
@@ -600,6 +621,11 @@
   flex-direction: column;
 }
 
+.board-more-menu-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
 .board-more-item {
   width: 100%;
   box-sizing: border-box;
@@ -737,7 +763,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 100dvh;
+  height: 100dvh;
+  overflow-y: auto;
   width: 100vw;
   padding: 24px;
   box-sizing: border-box;

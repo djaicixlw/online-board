@@ -939,4 +939,30 @@ describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency
       vi.unstubAllGlobals();
     }
   });
+
+  it("loadCanvasPattern and saveCanvasPattern safely handle SSR and throwing localStorage", () => {
+    vi.stubGlobal("window", undefined);
+    try {
+      expect(loadCanvasPattern()).toBe("grid");
+      expect(() => saveCanvasPattern("dots")).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const throwingStorage = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    };
+    vi.stubGlobal("window", { localStorage: throwingStorage });
+    try {
+      expect(loadCanvasPattern()).toBe("grid");
+      expect(() => saveCanvasPattern("clean")).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
