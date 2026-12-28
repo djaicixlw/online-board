@@ -7,8 +7,12 @@ export const RU_LOCALE_CODE = "ru-RU" as const;
 
 export const RU_STRINGS = {
   langCode: RU_LOCALE_CODE,
-  appTitle: "Онлайн-доска для уроков",
-  canvasAriaLabel: "Холст онлайн-доски для урока",
+  brandName: "Поле",
+  appTitle: "Поле — онлайн-доска",
+  cabinetBrandSuffix: "Кабинет",
+  boardPageTitle: "Поле — урок",
+  cabinetPageTitle: "Поле — Кабинет",
+  canvasAriaLabel: "Холст онлайн-доски «Поле»",
   rootElementMissingError: "Корневой элемент #root не найден в DOM",
   loadingCanvas: "Загрузка холста…",
 
@@ -65,7 +69,7 @@ export const RU_STRINGS = {
   // Teacher Cabinet (T3)
   teacherCabinetTitle: "Кабинет преподавателя",
   teacherCabinetShortLabel: "Кабинет",
-  teacherLoginTitle: "Вход для преподавателя",
+  teacherLoginTitle: "Вход в кабинет",
   teacherLoginSubtitle: "Введите секретный токен доступа к кабинету.",
   teacherTokenLabel: "Токен преподавателя",
   teacherTokenPlaceholder: "Вставьте секретный токен...",
@@ -83,17 +87,23 @@ export const RU_STRINGS = {
   noStudentsMessage: "Список учеников пуст. Добавьте первого ученика.",
   boardsTitle: "Доски",
   allStudentsFilter: "Все доски",
-  createBoardOneClick: "Создать доску в 1 клик",
+  boardsSearchPlaceholder: "Поиск досок…",
+  createBoardOneClick: "Новая доска",
   boardCreatedToast: "Доска создана, ссылка скопирована!",
   openBoardButton: "Открыть",
-  copyBoardLinkButton: "Скопировать ссылку",
+  copyBoardLinkButton: "Ссылка",
+  renameBoardButton: "Переименовать",
+  boardMoreActionsLabel: "Ещё действия",
+  boardRenamedToast: "Название обновлено",
+  boardRenameErrorToast: "Не удалось переименовать доску.",
   linkCopiedToast: "Ссылка скопирована!",
   duplicateBoardButton: "Дублировать",
   deleteBoardButton: "Удалить",
   deleteBoardConfirm:
     "Вы уверены, что хотите удалить эту доску? Все активные подключения будут закрыты.",
   boardNotesPlaceholder: "Заметки к уроку и домашнее задание...",
-  noBoardsMessage: "У этого ученика пока нет досок. Нажмите «Создать доску в 1 клик».",
+  noBoardsMessage: "Досок пока нет. Нажмите «+ Новая доска».",
+  noBoardsSearchMessage: "По запросу ничего не найдено.",
   savingStatus: "Сохранение...",
   savedStatus: "Сохранено",
   goToTeacherCabinet: "Перейти в кабинет преподавателя",
@@ -132,6 +142,11 @@ export const RU_STRINGS = {
   redoButtonTitle: "Повторить (Ctrl+Shift+Z)",
   customColorLabel: "Выбрать любой цвет",
   strokeColorsAriaLabel: "Цвета линии",
+
+  // Canvas background patterns
+  canvasPatternGrid: "Фон: Клетка",
+  canvasPatternDots: "Фон: Точки",
+  canvasPatternClean: "Фон: Чистый",
 
   // PDF Import & Annotation
   importPdfButton: "PDF",

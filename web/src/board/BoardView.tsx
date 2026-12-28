@@ -37,12 +37,14 @@ import {
   type ReconcileElementsFn,
   type ViewportSyncMessage,
 } from "../collab/index.js";
+import { PoleLogo } from "../components/PoleLogo.js";
 import { RU_LOCALE_CODE, RU_STRINGS } from "../i18n/ru.js";
 import {
   isExcalidrawUiTarget,
   normalizePointerKind,
   shouldSuppressTouchOrPalmDrawing,
 } from "../input/pen-guard.js";
+import { loadCanvasPattern, saveCanvasPattern, type CanvasPattern } from "./canvas-pattern.js";
 import { BOARD_STROKE_COLORS, registerUnifiedBoardActions } from "./custom-actions.js";
 import {
   buildErasableIndex,
@@ -190,7 +192,21 @@ export default function BoardView({ boardId }: { boardId: string }) {
   const [boardTheme, setBoardTheme] = useState<"light" | "dark">("light");
   const boardThemeRef = useRef<"light" | "dark">("light");
   boardThemeRef.current = boardTheme;
+  const [canvasPattern, setCanvasPattern] = useState<CanvasPattern>(() => loadCanvasPattern());
   const [pendingPdfFile, setPendingPdfFile] = useState<File | null>(null);
+
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = RU_STRINGS.boardPageTitle;
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
+  const handleSelectCanvasPattern = useCallback((next: CanvasPattern) => {
+    setCanvasPattern(next);
+    saveCanvasPattern(next);
+  }, []);
   const boardIdRef = useRef<string>(boardId);
   boardIdRef.current = boardId;
   const previousEditingTextIdRef = useRef<string | null>(null);
@@ -2133,6 +2149,11 @@ export default function BoardView({ boardId }: { boardId: string }) {
       {/* Top status bar with Undo/Redo, colors, connection status, and teacher-only controls */}
       <header className="board-top-bar" data-testid="board-top-bar">
         <div className="board-top-bar-left">
+          <div className="board-brand" title={RU_STRINGS.appTitle}>
+            <PoleLogo size={20} />
+            <span className="board-brand-name">{RU_STRINGS.brandName}</span>
+          </div>
+
           {statusText && (
             <div
               className={`board-status-pill board-status-${connectionStatus}`}
@@ -2459,10 +2480,11 @@ export default function BoardView({ boardId }: { boardId: string }) {
           }
         }}
       >
-        {/* T5.1: Visual grid background updated directly via DOM ref (zero React re-renders during solo pan/zoom) */}
+        {/* T5.1: Visual grid/dots/clean background updated directly via DOM ref (zero React re-renders during solo pan/zoom) */}
         <div
           ref={visualGridRef}
           className="board-visual-grid"
+          data-pattern={canvasPattern}
           aria-hidden="true"
           data-testid="board-visual-grid"
           style={{
@@ -2504,6 +2526,28 @@ export default function BoardView({ boardId }: { boardId: string }) {
             <MainMenu.DefaultItems.ClearCanvas />
             <MainMenu.DefaultItems.ToggleTheme />
             <MainMenu.DefaultItems.ChangeCanvasBackground />
+            <MainMenu.Separator />
+            <MainMenu.Item
+              onSelect={() => handleSelectCanvasPattern("grid")}
+              data-testid="pattern-grid"
+            >
+              {canvasPattern === "grid" ? "✓ " : ""}
+              {RU_STRINGS.canvasPatternGrid}
+            </MainMenu.Item>
+            <MainMenu.Item
+              onSelect={() => handleSelectCanvasPattern("dots")}
+              data-testid="pattern-dots"
+            >
+              {canvasPattern === "dots" ? "✓ " : ""}
+              {RU_STRINGS.canvasPatternDots}
+            </MainMenu.Item>
+            <MainMenu.Item
+              onSelect={() => handleSelectCanvasPattern("clean")}
+              data-testid="pattern-clean"
+            >
+              {canvasPattern === "clean" ? "✓ " : ""}
+              {RU_STRINGS.canvasPatternClean}
+            </MainMenu.Item>
           </MainMenu>
           <WelcomeScreen>
             <WelcomeScreen.Center>
@@ -2531,6 +2575,10 @@ export default function BoardView({ boardId }: { boardId: string }) {
           data-testid="nick-dialog"
         >
           <form className="board-dialog-card" onSubmit={handleNickSubmit}>
+            <div className="board-dialog-brand">
+              <PoleLogo size={28} />
+              <span className="board-dialog-brand-name">{RU_STRINGS.brandName}</span>
+            </div>
             <h2 id="nick-dialog-title" className="board-dialog-title">
               {RU_STRINGS.nickDialogTitle}
             </h2>

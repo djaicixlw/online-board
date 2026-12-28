@@ -1,5 +1,6 @@
 import React, { Suspense, useEffect, useState } from "react";
 import { generateBoardId, parseBoardRoute } from "./collab/index.js";
+import { PoleLogo } from "./components/PoleLogo.js";
 import { RU_STRINGS } from "./i18n/ru.js";
 
 const BoardView = React.lazy(() => import("./board/BoardView.js"));
@@ -65,12 +66,18 @@ export function App() {
   if (routeState.matchedRoute && !routeState.boardId) {
     return (
       <main className="board-empty-state" role="main">
-        <h1 className="board-empty-title">{RU_STRINGS.invalidBoardUrlTitle}</h1>
-        <p className="board-empty-desc">{RU_STRINGS.invalidBoardUrlDescription}</p>
-        <div style={{ marginTop: "16px" }}>
-          <a href="/teacher" className="board-btn board-btn-primary">
-            {RU_STRINGS.goToTeacherCabinet}
-          </a>
+        <div className="board-empty-card">
+          <div className="board-empty-brand">
+            <PoleLogo size={36} />
+            <span className="board-empty-brand-name">{RU_STRINGS.brandName}</span>
+          </div>
+          <h1 className="board-empty-title">{RU_STRINGS.invalidBoardUrlTitle}</h1>
+          <p className="board-empty-desc">{RU_STRINGS.invalidBoardUrlDescription}</p>
+          <div className="board-empty-actions">
+            <a href="/teacher" className="board-btn board-btn-primary">
+              {RU_STRINGS.goToTeacherCabinet}
+            </a>
+          </div>
         </div>
       </main>
     );
@@ -78,12 +85,18 @@ export function App() {
 
   return (
     <main className="board-empty-state" role="main">
-      <h1 className="board-empty-title">{RU_STRINGS.openTeacherBoardLinkTitle}</h1>
-      <p className="board-empty-desc">{RU_STRINGS.openTeacherBoardLinkDescription}</p>
-      <div style={{ marginTop: "20px" }}>
-        <a href="/teacher" className="board-btn board-btn-primary">
-          {RU_STRINGS.goToTeacherCabinet}
-        </a>
+      <div className="board-empty-card">
+        <div className="board-empty-brand">
+          <PoleLogo size={36} />
+          <span className="board-empty-brand-name">{RU_STRINGS.brandName}</span>
+        </div>
+        <h1 className="board-empty-title">{RU_STRINGS.openTeacherBoardLinkTitle}</h1>
+        <p className="board-empty-desc">{RU_STRINGS.openTeacherBoardLinkDescription}</p>
+        <div className="board-empty-actions">
+          <a href="/teacher" className="board-btn board-btn-primary">
+            {RU_STRINGS.goToTeacherCabinet}
+          </a>
+        </div>
       </div>
     </main>
   );
