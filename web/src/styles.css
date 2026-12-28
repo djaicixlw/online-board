@@ -554,9 +554,9 @@ body,
 }
 
 .board-viewport[data-theme="dark"] .board-dialog-card {
-  background: #18181b;
-  color: #f4f4f5;
-  border: 1px solid #3f3f46;
+  background: var(--pole-surface);
+  color: var(--pole-text);
+  border: 1px solid var(--pole-border);
 }
 
 .board-viewport[data-theme="dark"] .board-dialog-subtitle,
@@ -937,35 +937,162 @@ body,
 }
 
 .board-collab-dropdown-menu {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  margin-top: 6px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.15);
-  padding: 6px 0;
-  min-width: 160px;
-  z-index: 50;
+  position: fixed;
+  background: var(--pole-surface);
+  border: 1px solid var(--pole-border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(28, 25, 23, 0.14);
+  padding: 6px;
+  min-width: 184px;
+  max-width: calc(100vw - 16px);
+  max-height: min(320px, calc(100dvh - 64px));
+  overflow-y: auto;
+  z-index: 200;
 }
 
 .board-collab-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 12px;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
   font-size: 13px;
-  color: #1e293b;
+  color: var(--pole-text);
   cursor: pointer;
   border: none;
   background: none;
   width: 100%;
   text-align: left;
+  box-sizing: border-box;
 }
 
 .board-collab-item:hover {
-  background: #f1f5f9;
+  background: var(--pole-surface-hover);
+}
+
+.board-viewport[data-theme="dark"] .board-collab-dropdown-menu {
+  background: var(--pole-surface);
+  border-color: var(--pole-border);
+  color: var(--pole-text);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+
+.board-viewport[data-theme="dark"] .board-collab-item {
+  color: var(--pole-text);
+}
+
+.board-viewport[data-theme="dark"] .board-collab-item:hover {
+  background: var(--pole-surface-hover);
+}
+
+.excalidraw .help-icon {
+  display: none !important;
+}
+
+.pole-help-button {
+  position: absolute;
+  right: max(16px, env(safe-area-inset-right, 16px));
+  bottom: max(16px, env(safe-area-inset-bottom, 16px));
+  z-index: 20;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--pole-border);
+  background: var(--pole-surface);
+  color: var(--pole-text-secondary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(28, 25, 23, 0.08);
+  touch-action: manipulation;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.pole-help-button:hover {
+  background: var(--pole-surface-hover);
+  border-color: var(--pole-border-strong);
+  color: var(--pole-text);
+}
+
+.pole-help-modal {
+  max-width: 440px;
+  gap: 14px;
+}
+
+.pole-help-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pole-help-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pole-help-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--pole-border);
+}
+
+.pole-help-section:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.pole-help-section-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pole-accent-text);
+}
+
+.pole-help-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--pole-text-secondary);
+}
+
+.pole-help-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pole-help-kbd {
+  flex-shrink: 0;
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--pole-border-strong);
+  background: var(--pole-bar);
+  color: var(--pole-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 .excalidraw .HintViewer,

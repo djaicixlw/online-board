@@ -188,6 +188,10 @@ export default function BoardView({ boardId }: { boardId: string }) {
   });
 
   const [isCollabDropdownOpen, setIsCollabDropdownOpen] = useState<boolean>(false);
+  const [collabMenuPos, setCollabMenuPos] = useState<{ top: number; left: number } | null>(null);
+  const collabButtonRef = useRef<HTMLButtonElement | null>(null);
+  const collabMenuRef = useRef<HTMLDivElement | null>(null);
+  const [isHelpOpen, setIsHelpOpen] = useState<boolean>(false);
   const [isTeacher, setIsTeacher] = useState<boolean>(false);
   const [boardTheme, setBoardTheme] = useState<"light" | "dark">("light");
   const boardThemeRef = useRef<"light" | "dark">("light");
@@ -772,6 +776,8 @@ export default function BoardView({ boardId }: { boardId: string }) {
               parsed.hostname.includes("x.com") ||
               parsed.hostname.includes("discord.gg") ||
               parsed.hostname.includes("plus.excalidraw.com") ||
+              parsed.hostname.includes("docs.excalidraw.com") ||
+              parsed.hostname.includes("youtube.com") ||
               parsed.hostname.includes("github.com/excalidraw")
             ) {
               a.remove();
@@ -1807,6 +1813,70 @@ export default function BoardView({ boardId }: { boardId: string }) {
 
   const activeErrorText = persistentBoardError ?? bannerError;
 
+  const toggleCollabDropdown = useCallback(() => {
+    setIsCollabDropdownOpen((open) => {
+      if (open) {
+        return false;
+      }
+      const btn = collabButtonRef.current;
+      if (btn) {
+        const rect = btn.getBoundingClientRect();
+        const headerBottom = btn.closest("header")?.getBoundingClientRect().bottom ?? rect.bottom;
+        const maxLeft = Math.max(8, window.innerWidth - 200);
+        setCollabMenuPos({
+          top: Math.round(Math.max(rect.bottom, headerBottom) + 6),
+          left: Math.min(Math.max(8, Math.round(rect.left)), maxLeft),
+        });
+      }
+      return true;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isCollabDropdownOpen) {
+      return;
+    }
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        (collabButtonRef.current?.contains(target) || collabMenuRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setIsCollabDropdownOpen(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsCollabDropdownOpen(false);
+      }
+    };
+    const handleResize = () => {
+      setIsCollabDropdownOpen(false);
+    };
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", handleResize);
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [isCollabDropdownOpen]);
+
+  useEffect(() => {
+    if (!isHelpOpen) {
+      return;
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsHelpOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isHelpOpen]);
+
   const { scrollX, scrollY, zoom: zoomValue } = viewport;
 
   const excalidrawInitialData = useMemo(
@@ -2192,43 +2262,16 @@ export default function BoardView({ boardId }: { boardId: string }) {
           {collaborators.length > 0 && (
             <div className="board-collab-dropdown-wrapper">
               <button
+                ref={collabButtonRef}
                 type="button"
                 className="board-top-chip"
-                onClick={() => setIsCollabDropdownOpen((open) => !open)}
+                onClick={toggleCollabDropdown}
                 data-testid="collaborators-counter"
                 aria-haspopup="true"
                 aria-expanded={isCollabDropdownOpen}
               >
                 {RU_STRINGS.collaboratorsCountPrefix} {collaborators.length}
               </button>
-              {isCollabDropdownOpen && (
-                <div className="board-collab-dropdown-menu" data-testid="collaborators-dropdown">
-                  {collaborators.map((c) => {
-                    const cursor = remoteCursors.find((rc) => rc.clientId === c.client_id);
-                    const userColor = cursor?.color ?? pickCollaboratorColor(c.client_id);
-                    return (
-                      <button
-                        key={c.client_id}
-                        type="button"
-                        className="board-collab-item"
-                        onClick={() => {
-                          if (cursor) {
-                            handleJumpToUser(cursor.x, cursor.y);
-                          }
-                          setIsCollabDropdownOpen(false);
-                        }}
-                      >
-                        <span style={{ color: userColor, fontWeight: 600 }}>{c.nick}</span>
-                        {cursor && (
-                          <span style={{ fontSize: 11, color: "#64748b" }}>
-                            {RU_STRINGS.jumpToUserPrefix}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
             </div>
           )}
         </div>
@@ -2555,7 +2598,156 @@ export default function BoardView({ boardId }: { boardId: string }) {
             </WelcomeScreen.Center>
           </WelcomeScreen>
         </Excalidraw>
+
+        <button
+          type="button"
+          className="pole-help-button"
+          onClick={() => setIsHelpOpen(true)}
+          title={RU_STRINGS.helpButtonTitle}
+          aria-label={RU_STRINGS.helpButtonAriaLabel}
+          data-testid="pole-help-button"
+        >
+          ?
+        </button>
       </div>
+
+      {isCollabDropdownOpen && collabMenuPos && collaborators.length > 0 && (
+        <div
+          ref={collabMenuRef}
+          className="board-collab-dropdown-menu"
+          style={{ top: collabMenuPos.top, left: collabMenuPos.left }}
+          data-testid="collaborators-dropdown"
+        >
+          {collaborators.map((c) => {
+            const cursor = remoteCursors.find((rc) => rc.clientId === c.client_id);
+            const userColor = cursor?.color ?? pickCollaboratorColor(c.client_id);
+            return (
+              <button
+                key={c.client_id}
+                type="button"
+                className="board-collab-item"
+                onClick={() => {
+                  if (cursor) {
+                    handleJumpToUser(cursor.x, cursor.y);
+                  }
+                  setIsCollabDropdownOpen(false);
+                }}
+              >
+                <span style={{ color: userColor, fontWeight: 600 }}>{c.nick}</span>
+                {cursor && (
+                  <span style={{ fontSize: 11, color: "var(--pole-text-muted)" }}>
+                    {RU_STRINGS.jumpToUserPrefix}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {isHelpOpen && (
+        <div
+          className="board-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pole-help-title"
+          data-testid="pole-help-modal"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setIsHelpOpen(false);
+            }
+          }}
+        >
+          <div className="board-dialog-card pole-help-modal">
+            <div className="pole-help-header">
+              <div className="board-dialog-brand">
+                <PoleLogo size={24} />
+                <h2 id="pole-help-title" className="board-dialog-title">
+                  {RU_STRINGS.helpModalTitle}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="board-pdf-close-btn"
+                onClick={() => setIsHelpOpen(false)}
+                aria-label={RU_STRINGS.helpModalClose}
+                data-testid="pole-help-close"
+              >
+                ×
+              </button>
+            </div>
+            <div className="pole-help-sections">
+              <section className="pole-help-section">
+                <h3 className="pole-help-section-title">{RU_STRINGS.helpNavTitle}</h3>
+                <ul className="pole-help-list">
+                  <li>
+                    <span>{RU_STRINGS.helpNavWheel}</span>
+                  </li>
+                  <li>
+                    <span>{RU_STRINGS.helpNavPan}</span>
+                    <kbd className="pole-help-kbd">H</kbd>
+                  </li>
+                  <li>
+                    <span>{RU_STRINGS.helpNavTablet}</span>
+                  </li>
+                </ul>
+              </section>
+              <section className="pole-help-section">
+                <h3 className="pole-help-section-title">{RU_STRINGS.helpToolsTitle}</h3>
+                <ul className="pole-help-list">
+                  <li>
+                    <span>{RU_STRINGS.helpToolSelect}</span>
+                    <kbd className="pole-help-kbd">V / 1</kbd>
+                  </li>
+                  <li>
+                    <span>{RU_STRINGS.helpToolPen}</span>
+                    <kbd className="pole-help-kbd">P / 7</kbd>
+                  </li>
+                  <li>
+                    <span>{RU_STRINGS.helpToolText}</span>
+                    <kbd className="pole-help-kbd">T / 8</kbd>
+                  </li>
+                  <li>
+                    <span>{RU_STRINGS.helpToolEraser}</span>
+                    <kbd className="pole-help-kbd">E / 0</kbd>
+                  </li>
+                  <li>
+                    <span>{RU_STRINGS.helpToolLaser}</span>
+                    <kbd className="pole-help-kbd">K</kbd>
+                  </li>
+                  <li>
+                    <span>{RU_STRINGS.helpToolHistory}</span>
+                    <kbd className="pole-help-kbd">Ctrl+Z / Shift+Z</kbd>
+                  </li>
+                </ul>
+              </section>
+              <section className="pole-help-section">
+                <h3 className="pole-help-section-title">{RU_STRINGS.helpFilesTitle}</h3>
+                <ul className="pole-help-list">
+                  <li>
+                    <span>{RU_STRINGS.helpFilesPaste}</span>
+                  </li>
+                  <li>
+                    <span>{RU_STRINGS.helpFilesPdf}</span>
+                  </li>
+                  <li>
+                    <span>{RU_STRINGS.helpFilesDelete}</span>
+                  </li>
+                </ul>
+              </section>
+            </div>
+            <div className="board-dialog-actions">
+              <button
+                type="button"
+                className="board-btn board-btn-primary"
+                onClick={() => setIsHelpOpen(false)}
+              >
+                {RU_STRINGS.helpModalClose}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {pendingPdfFile && (
         <PdfImportModal

@@ -47,12 +47,12 @@ export const RU_STRINGS = {
   penModeToggleTitle:
     "Авто: пальцы и стилус работают свободно, ладонь блокируется во время письма стилусом. Вкл: рисование только стилусом.",
 
-  // Scene file (.excalidraw) export, import, and server error banners
+  // Scene file export, import, and server error banners
   saveExcalidrawFileButton: "Сохранить",
-  saveExcalidrawFileTitle: "Сохранить доску в файл .excalidraw",
+  saveExcalidrawFileTitle: "Сохранить доску в файл",
   openExcalidrawFileButton: "Открыть",
-  openExcalidrawFileTitle: "Открыть файл .excalidraw",
-  fileImportError: "Не удалось прочитать файл .excalidraw: проверьте формат JSON.",
+  openExcalidrawFileTitle: "Открыть сохранённый файл доски",
+  fileImportError: "Не удалось прочитать файл доски: проверьте формат.",
   boardTooLargeError:
     "Превышен максимальный размер доски (не более 20 000 элементов или 20 МБ). Удалите лишние элементы или создайте новую доску.",
   boardNotSavedError: "Доска повреждена, изменения не сохраняются. Сообщите преподавателю",
@@ -112,7 +112,7 @@ export const RU_STRINGS = {
   backupStatusPrefix: "Бэкап:",
   noBackupText: "Бэкап: нет",
   restoreBoardButton: "Откатить",
-  importBoardButton: "Импорт .excalidraw",
+  importBoardButton: "Импорт файла",
   restoreModalTitle: "Откат и резервные копии",
   restoreModalSubtitle: "Выберите точку восстановления для этой доски.",
   localBackupTitle: "Локальный снимок (быстрый откат)",
@@ -166,6 +166,27 @@ export const RU_STRINGS = {
   pdfProgressPrefix: "Подготовка страницы",
   pdfInsertButton: "Вставить на доску",
   pdfImportingButton: "Вставляем…",
+
+  // Help modal (Pole)
+  helpButtonTitle: "Справка",
+  helpButtonAriaLabel: "Открыть справку по доске «Поле»",
+  helpModalTitle: "Справка — Поле",
+  helpModalClose: "Закрыть",
+  helpNavTitle: "Навигация",
+  helpNavWheel: "Зум: колёсико мыши (без Ctrl)",
+  helpNavPan: "Перемещение: средняя кнопка, Пробел + мышь или «Рука»",
+  helpNavTablet: "Планшет: два пальца — масштаб и сдвиг",
+  helpToolsTitle: "Инструменты",
+  helpToolSelect: "Выделение",
+  helpToolPen: "Карандаш",
+  helpToolText: "Текст",
+  helpToolEraser: "Ластик (не стирает фото и PDF)",
+  helpToolLaser: "Лазерная указка",
+  helpToolHistory: "Отмена / Повтор",
+  helpFilesTitle: "Картинки и PDF",
+  helpFilesPaste: "Вставить картинку: Ctrl+V или перетащить на холст",
+  helpFilesPdf: "Загрузить PDF: кнопка «PDF» в верхней панели (у учителя)",
+  helpFilesDelete: "Удалить фото или страницу PDF: выделите и нажмите Delete",
 } as const;
 
 export const RU = RU_STRINGS;
