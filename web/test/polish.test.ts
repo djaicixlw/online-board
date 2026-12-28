@@ -17,6 +17,11 @@ import {
   findHitElementsAlongSegment,
 } from "../src/board/fast-eraser.js";
 import { computePdfPagePlacements, parsePageSelection } from "../src/pdf/pdf-import.js";
+import {
+  CANVAS_PATTERN_STORAGE_KEY,
+  loadCanvasPattern,
+  saveCanvasPattern,
+} from "../src/board/canvas-pattern.js";
 
 describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency", () => {
   it("preserves in-progress editingTextElement during remote update merges", () => {
@@ -907,5 +912,57 @@ describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency
     expect(grid2[0]).toEqual({ x: 0, y: 0, width: 720, height: 1008 });
     expect(grid2[1]).toEqual({ x: 756, y: 0, width: 720, height: 1008 });
     expect(grid2[2]).toEqual({ x: 0, y: 1044, width: 720, height: 1008 });
+  });
+
+  it("loadCanvasPattern and saveCanvasPattern default to grid and validate stored values", () => {
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+    };
+    vi.stubGlobal("window", { localStorage: fakeStorage });
+    try {
+      expect(loadCanvasPattern()).toBe("grid");
+
+      saveCanvasPattern("dots");
+      expect(store.get(CANVAS_PATTERN_STORAGE_KEY)).toBe("dots");
+      expect(loadCanvasPattern()).toBe("dots");
+
+      saveCanvasPattern("clean");
+      expect(loadCanvasPattern()).toBe("clean");
+
+      store.set(CANVAS_PATTERN_STORAGE_KEY, "invalid-value");
+      expect(loadCanvasPattern()).toBe("grid");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("loadCanvasPattern and saveCanvasPattern safely handle SSR and throwing localStorage", () => {
+    vi.stubGlobal("window", undefined);
+    try {
+      expect(loadCanvasPattern()).toBe("grid");
+      expect(() => saveCanvasPattern("dots")).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const throwingStorage = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    };
+    vi.stubGlobal("window", { localStorage: throwingStorage });
+    try {
+      expect(loadCanvasPattern()).toBe("grid");
+      expect(() => saveCanvasPattern("clean")).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

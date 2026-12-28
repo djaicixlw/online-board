@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PoleLogo } from "../components/PoleLogo.js";
 import { RU_STRINGS } from "../i18n/ru.js";
 import "./teacher.css";
 
@@ -29,6 +30,30 @@ interface BoardItem {
 
 const STORAGE_KEY_TOKEN = "board.teacherToken";
 
+function readStoredToken(): string | null {
+  try {
+    return window.localStorage.getItem(STORAGE_KEY_TOKEN);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredToken(value: string): void {
+  try {
+    window.localStorage.setItem(STORAGE_KEY_TOKEN, value);
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
+}
+
+function clearStoredToken(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY_TOKEN);
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
+}
+
 function formatDate(ts: number): string {
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -42,8 +67,14 @@ function formatDateTime(ts: number | null | undefined): string {
   return `${pad(d.getDate())}.${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function studentInitial(nick: string): string {
+  const trimmed = nick.trim();
+  const first = Array.from(trimmed)[0];
+  return (first ?? "?").toUpperCase();
+}
+
 export default function TeacherCabinet() {
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem(STORAGE_KEY_TOKEN));
+  const [token, setToken] = useState<string | null>(() => readStoredToken());
   const [tokenInput, setTokenInput] = useState<string>("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [teacher, setTeacher] = useState<Teacher | null>(null);
@@ -54,8 +85,20 @@ export default function TeacherCabinet() {
   const [newStudentNick, setNewStudentNick] = useState<string>("");
   const [isAddingStudent, setIsAddingStudent] = useState<boolean>(false);
 
-  const [boards, setBoards] = useState<BoardItem[]>([]);
+  const [allBoards, setAllBoards] = useState<BoardItem[]>([]);
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Card action menu & inline rename states
+  const [openMenuBoardId, setOpenMenuBoardId] = useState<string | null>(null);
+  const [menuFlipUp, setMenuFlipUp] = useState<boolean>(false);
+  const [renamingBoardId, setRenamingBoardId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string>("");
+  const [isSavingRename, setIsSavingRename] = useState<boolean>(false);
+  const [isMutatingBoard, setIsMutatingBoard] = useState<boolean>(false);
+  const importTargetBoardIdRef = useRef<string | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Backup & restore modal states (T5)
   const [restoreModalBoard, setRestoreModalBoard] = useState<BoardItem | null>(null);
@@ -68,19 +111,89 @@ export default function TeacherCabinet() {
   >([]);
   const [isLoadingBackups, setIsLoadingBackups] = useState<boolean>(false);
   const [isRestoring, setIsRestoring] = useState<boolean>(false);
+  const restoreFetchSeqRef = useRef<number>(0);
 
-  // Student notes debounced autosave state
+  // Student notes debounced autosave state (per-student timers & statuses to prevent cross-student clobbering)
   const [studentNotesDraft, setStudentNotesDraft] = useState<string>("");
-  const [studentNotesStatus, setStudentNotesStatus] = useState<string>("");
-  const studentNotesTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [studentNotesStatusById, setStudentNotesStatusById] = useState<Record<string, string>>({});
+  const studentNotesTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   // Board notes drafts
   const [boardNotesDrafts, setBoardNotesDrafts] = useState<Record<string, string>>({});
-  const boardNotesTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const boardNotesTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const clearAllTimers = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    for (const timer of studentNotesTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    studentNotesTimersRef.current.clear();
+    for (const timer of boardNotesTimersRef.current.values()) {
+      clearTimeout(timer);
+    }
+    boardNotesTimersRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearAllTimers();
+    };
+  }, [clearAllTimers]);
+
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = RU_STRINGS.cabinetPageTitle;
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
+  // Close board action menu on outside pointerdown or Escape
+  useEffect(() => {
+    if (!openMenuBoardId) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest(".board-more-wrapper")) {
+        return;
+      }
+      setOpenMenuBoardId(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpenMenuBoardId(null);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuBoardId]);
+
+  // Close restore modal on Escape when not actively restoring
+  useEffect(() => {
+    if (!restoreModalBoard) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !isRestoring) {
+        e.preventDefault();
+        setRestoreModalBoard(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [restoreModalBoard, isRestoring]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
       setToastMessage((cur) => (cur === msg ? null : cur));
     }, 3000);
   }, []);
@@ -106,12 +219,22 @@ export default function TeacherCabinet() {
     let isMounted = true;
     authFetch("/api/me")
       .then(async (res) => {
-        if (!res.ok) {
-          throw new Error("Unauthorized");
+        if (res.status === 401 || res.status === 403) {
+          if (isMounted) {
+            clearStoredToken();
+            setToken(null);
+            setTeacher(null);
+            setAuthError(RU_STRINGS.teacherLoginError);
+          }
+          return;
         }
-        return res.json() as Promise<{ ok: boolean; teacher: Teacher }>;
-      })
-      .then((data) => {
+        if (!res.ok) {
+          if (isMounted) {
+            setAuthError(RU_STRINGS.networkErrorRetry);
+          }
+          return;
+        }
+        const data = (await res.json()) as { ok: boolean; teacher: Teacher };
         if (isMounted && data.ok) {
           setTeacher(data.teacher);
           setAuthError(null);
@@ -119,10 +242,7 @@ export default function TeacherCabinet() {
       })
       .catch(() => {
         if (isMounted) {
-          localStorage.removeItem(STORAGE_KEY_TOKEN);
-          setToken(null);
-          setTeacher(null);
-          setAuthError(RU_STRINGS.teacherLoginError);
+          setAuthError(RU_STRINGS.networkErrorRetry);
         }
       });
 
@@ -138,7 +258,12 @@ export default function TeacherCabinet() {
       const res = await authFetch(`/api/students?include_archived=${showArchived ? "1" : "0"}`);
       if (res.ok) {
         const data = (await res.json()) as { ok: boolean; students: Student[] };
-        setStudents(data.students || []);
+        const loaded = data.students || [];
+        setStudents(loaded);
+        setSelectedStudentId((cur) => {
+          if (!cur) return null;
+          return loaded.some((s) => s.id === cur) ? cur : null;
+        });
       }
     } catch {
       // Ignore network errors
@@ -151,27 +276,31 @@ export default function TeacherCabinet() {
     }
   }, [teacher, loadStudents]);
 
-  // Load boards
+  // Load ALL teacher boards once so sidebar counters & search stay instant
   const loadBoards = useCallback(async () => {
     if (!token) return;
     try {
-      const path = selectedStudentId
-        ? `/api/boards?student_id=${selectedStudentId}`
-        : "/api/boards";
-      const res = await authFetch(path);
+      const res = await authFetch("/api/boards");
       if (res.ok) {
         const data = (await res.json()) as { ok: boolean; boards: BoardItem[] };
-        setBoards(data.boards || []);
-        const drafts: Record<string, string> = {};
-        for (const b of data.boards || []) {
-          drafts[b.id] = b.notes || "";
-        }
-        setBoardNotesDrafts(drafts);
+        const items = data.boards || [];
+        setAllBoards(items);
+        setBoardNotesDrafts((prev) => {
+          const drafts: Record<string, string> = {};
+          for (const b of items) {
+            // Preserve dirty drafts whose debounce timer hasn't fired yet
+            drafts[b.id] =
+              boardNotesTimersRef.current.has(b.id) && b.id in prev
+                ? (prev[b.id] ?? b.notes ?? "")
+                : b.notes || "";
+          }
+          return drafts;
+        });
       }
     } catch {
       // Ignore network errors
     }
-  }, [token, selectedStudentId, authFetch]);
+  }, [token, authFetch]);
 
   useEffect(() => {
     if (teacher) {
@@ -189,19 +318,69 @@ export default function TeacherCabinet() {
     setStudentNotesDraft(student?.notes || "");
   }, [selectedStudentId, students]);
 
+  const studentMap = useMemo(() => {
+    const map = new Map<string, Student>();
+    for (const st of students) {
+      map.set(st.id, st);
+    }
+    return map;
+  }, [students]);
+
+  const boardCountByStudent = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const b of allBoards) {
+      if (b.student_id) {
+        counts.set(b.student_id, (counts.get(b.student_id) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [allBoards]);
+
+  const visibleBoards = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return allBoards.filter((b) => {
+      if (selectedStudentId && b.student_id !== selectedStudentId) {
+        return false;
+      }
+      if (!query) {
+        return true;
+      }
+      const linked = b.student_id ? studentMap.get(b.student_id)?.nickname : "";
+      const notes = boardNotesDrafts[b.id] ?? b.notes ?? "";
+      return (
+        b.title.toLowerCase().includes(query) ||
+        notes.toLowerCase().includes(query) ||
+        (linked?.toLowerCase().includes(query) ?? false)
+      );
+    });
+  }, [allBoards, selectedStudentId, searchQuery, studentMap, boardNotesDrafts]);
+
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanToken = tokenInput.trim();
     if (!cleanToken) return;
-    localStorage.setItem(STORAGE_KEY_TOKEN, cleanToken);
+    writeStoredToken(cleanToken);
+    setAuthError(null);
     setToken(cleanToken);
   };
 
   const handleLogout = () => {
-    localStorage.removeItem(STORAGE_KEY_TOKEN);
+    clearAllTimers();
+    clearStoredToken();
     setToken(null);
     setTeacher(null);
     setTokenInput("");
+    setAuthError(null);
+    setStudents([]);
+    setAllBoards([]);
+    setSelectedStudentId(null);
+    setSearchQuery("");
+    setStudentNotesDraft("");
+    setStudentNotesStatusById({});
+    setBoardNotesDrafts({});
+    setRestoreModalBoard(null);
+    setOpenMenuBoardId(null);
+    setRenamingBoardId(null);
   };
 
   const handleAddStudent = async (e: React.FormEvent) => {
@@ -220,57 +399,77 @@ export default function TeacherCabinet() {
         setSelectedStudentId(data.student.id);
         setNewStudentNick("");
         setIsAddingStudent(false);
+      } else {
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     } catch {
-      // Ignore
+      showToast(RU_STRINGS.boardActionErrorToast);
     }
   };
 
   const handleStudentNotesChange = (text: string) => {
     setStudentNotesDraft(text);
-    setStudentNotesStatus(RU_STRINGS.savingStatus);
-    if (studentNotesTimerRef.current) {
-      clearTimeout(studentNotesTimerRef.current);
-    }
     if (!selectedStudentId) return;
 
     const studentId = selectedStudentId;
-    studentNotesTimerRef.current = setTimeout(async () => {
+    setStudentNotesStatusById((prev) => ({ ...prev, [studentId]: RU_STRINGS.savingStatus }));
+    const prevTimer = studentNotesTimersRef.current.get(studentId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+    }
+    const timer = setTimeout(async () => {
+      studentNotesTimersRef.current.delete(studentId);
       try {
-        await authFetch(`/api/students/${studentId}`, {
+        const res = await authFetch(`/api/students/${studentId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ notes: text }),
         });
-        setStudentNotesStatus(RU_STRINGS.savedStatus);
+        if (!res.ok) {
+          setStudentNotesStatusById((prev) => ({ ...prev, [studentId]: "" }));
+          showToast(RU_STRINGS.boardActionErrorToast);
+          return;
+        }
+        setStudentNotesStatusById((prev) => ({ ...prev, [studentId]: RU_STRINGS.savedStatus }));
         setStudents((prev) => prev.map((s) => (s.id === studentId ? { ...s, notes: text } : s)));
       } catch {
-        setStudentNotesStatus("");
+        setStudentNotesStatusById((prev) => ({ ...prev, [studentId]: "" }));
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     }, 600);
+    studentNotesTimersRef.current.set(studentId, timer);
   };
 
   const handleToggleArchiveStudent = async (student: Student) => {
     const nextArchived = student.archived ? 0 : 1;
     try {
-      await authFetch(`/api/students/${student.id}`, {
+      const res = await authFetch(`/api/students/${student.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ archived: nextArchived }),
       });
-      loadStudents();
+      if (!res.ok) {
+        showToast(RU_STRINGS.boardActionErrorToast);
+        return;
+      }
+      if (nextArchived === 1 && !showArchived && selectedStudentId === student.id) {
+        setSelectedStudentId(null);
+      }
+      await loadStudents();
     } catch {
-      // Ignore
+      showToast(RU_STRINGS.boardActionErrorToast);
     }
   };
 
   const handleCreateBoardOneClick = async () => {
+    if (isMutatingBoard) return;
+    setIsMutatingBoard(true);
     const nowTs = Date.now();
     const dateStr = formatDate(nowTs);
     const selectedStudent = students.find((s) => s.id === selectedStudentId);
     const title = selectedStudent
       ? `${selectedStudent.nickname} — ${dateStr}`
-      : `Новая доска — ${dateStr}`;
+      : `${RU_STRINGS.createBoardOneClick} — ${dateStr}`;
 
     try {
       const res = await authFetch("/api/boards", {
@@ -291,11 +490,15 @@ export default function TeacherCabinet() {
           // Fallback if clipboard API restricted
         }
         showToast(RU_STRINGS.boardCreatedToast);
-        setBoards((prev) => [data.board, ...prev]);
+        setAllBoards((prev) => [data.board, ...prev]);
         setBoardNotesDrafts((prev) => ({ ...prev, [data.board.id]: "" }));
+      } else {
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     } catch {
-      // Ignore
+      showToast(RU_STRINGS.boardActionErrorToast);
+    } finally {
+      setIsMutatingBoard(false);
     }
   };
 
@@ -309,7 +512,57 @@ export default function TeacherCabinet() {
     }
   };
 
+  const handleStartRenameBoard = (board: BoardItem) => {
+    setOpenMenuBoardId(null);
+    setRenamingBoardId(board.id);
+    setRenameDraft(board.title);
+  };
+
+  const handleCancelRenameBoard = () => {
+    setRenamingBoardId(null);
+    setRenameDraft("");
+  };
+
+  const handleSubmitRenameBoard = async (board: BoardItem) => {
+    if (isSavingRename) return;
+    const nextTitle = renameDraft.trim().slice(0, 100);
+    if (!nextTitle || nextTitle === board.title) {
+      handleCancelRenameBoard();
+      return;
+    }
+    setIsSavingRename(true);
+    try {
+      const res = await authFetch(`/api/boards/${board.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: nextTitle }),
+      });
+      if (res.ok) {
+        setAllBoards((prev) =>
+          prev.map((b) => (b.id === board.id ? { ...b, title: nextTitle } : b)),
+        );
+        showToast(RU_STRINGS.boardRenamedToast);
+      } else {
+        showToast(RU_STRINGS.boardRenameErrorToast);
+      }
+    } catch {
+      showToast(RU_STRINGS.boardRenameErrorToast);
+    } finally {
+      setIsSavingRename(false);
+      setRenamingBoardId((cur) => {
+        if (cur === board.id) {
+          setRenameDraft("");
+          return null;
+        }
+        return cur;
+      });
+    }
+  };
+
   const handleDuplicateBoard = async (board: BoardItem) => {
+    if (isMutatingBoard) return;
+    setOpenMenuBoardId(null);
+    setIsMutatingBoard(true);
     try {
       const res = await authFetch("/api/boards", {
         method: "POST",
@@ -322,35 +575,50 @@ export default function TeacherCabinet() {
       });
       if (res.ok) {
         const data = (await res.json()) as { ok: boolean; board: BoardItem };
-        setBoards((prev) => [data.board, ...prev]);
+        setAllBoards((prev) => [data.board, ...prev]);
         setBoardNotesDrafts((prev) => ({ ...prev, [data.board.id]: "" }));
-        showToast("Доска успешно скопирована!");
+        showToast(RU_STRINGS.boardDuplicatedToast);
+      } else {
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     } catch {
-      // Ignore
+      showToast(RU_STRINGS.boardActionErrorToast);
+    } finally {
+      setIsMutatingBoard(false);
     }
   };
 
   const handleDeleteBoard = async (boardId: string) => {
+    setOpenMenuBoardId(null);
     if (!window.confirm(RU_STRINGS.deleteBoardConfirm)) return;
+    const pendingTimer = boardNotesTimersRef.current.get(boardId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      boardNotesTimersRef.current.delete(boardId);
+    }
     try {
       const res = await authFetch(`/api/boards/${boardId}`, { method: "DELETE" });
       if (res.ok) {
-        setBoards((prev) => prev.filter((b) => b.id !== boardId));
+        setAllBoards((prev) => prev.filter((b) => b.id !== boardId));
+      } else {
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     } catch {
-      // Ignore
+      showToast(RU_STRINGS.boardActionErrorToast);
     }
   };
 
   const handleOpenRestoreModal = useCallback(
     async (b: BoardItem) => {
+      const seq = ++restoreFetchSeqRef.current;
+      setOpenMenuBoardId(null);
       setRestoreModalBoard(b);
       setIsLoadingBackups(true);
       setLocalBackupInfo(null);
       setGitBackupsList([]);
       try {
         const res = await authFetch(`/api/boards/${b.id}/backups`);
+        if (seq !== restoreFetchSeqRef.current) return;
         if (res.ok) {
           const data = (await res.json()) as {
             ok: boolean;
@@ -365,7 +633,9 @@ export default function TeacherCabinet() {
       } catch (err) {
         console.error("Error fetching backups:", err);
       } finally {
-        setIsLoadingBackups(false);
+        if (seq === restoreFetchSeqRef.current) {
+          setIsLoadingBackups(false);
+        }
       }
     },
     [authFetch],
@@ -432,27 +702,42 @@ export default function TeacherCabinet() {
 
   const handleBoardNotesChange = (boardId: string, text: string) => {
     setBoardNotesDrafts((prev) => ({ ...prev, [boardId]: text }));
-    if (boardNotesTimersRef.current[boardId]) {
-      clearTimeout(boardNotesTimersRef.current[boardId]);
+    const prevTimer = boardNotesTimersRef.current.get(boardId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
     }
-    boardNotesTimersRef.current[boardId] = setTimeout(async () => {
+    const timer = setTimeout(async () => {
+      boardNotesTimersRef.current.delete(boardId);
       try {
-        await authFetch(`/api/boards/${boardId}`, {
+        const res = await authFetch(`/api/boards/${boardId}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ notes: text }),
         });
+        if (!res.ok) {
+          showToast(RU_STRINGS.boardActionErrorToast);
+          return;
+        }
+        setAllBoards((prev) => prev.map((b) => (b.id === boardId ? { ...b, notes: text } : b)));
       } catch {
-        // Ignore
+        showToast(RU_STRINGS.boardActionErrorToast);
       }
     }, 600);
+    boardNotesTimersRef.current.set(boardId, timer);
   };
 
   // If not authenticated, show login form
   if (!teacher) {
     return (
-      <div className="teacher-login-container">
+      <main className="teacher-login-container">
         <div className="teacher-login-card">
+          <div className="teacher-login-brand">
+            <PoleLogo size={32} />
+            <div>
+              <div className="teacher-login-brand-name">{RU_STRINGS.brandName}</div>
+              <div className="teacher-login-brand-sub">{RU_STRINGS.cabinetBrandSuffix}</div>
+            </div>
+          </div>
           <h1 className="teacher-login-title">{RU_STRINGS.teacherLoginTitle}</h1>
           <p className="teacher-login-subtitle">{RU_STRINGS.teacherLoginSubtitle}</p>
           <form onSubmit={handleLogin}>
@@ -468,28 +753,60 @@ export default function TeacherCabinet() {
               placeholder={RU_STRINGS.teacherTokenPlaceholder}
               autoFocus
             />
-            {authError && <div className="teacher-error">{authError}</div>}
+            {authError && (
+              <div className="teacher-error" role="alert">
+                {authError}
+              </div>
+            )}
             <button type="submit" className="button-primary teacher-login-btn">
               {RU_STRINGS.teacherLoginButton}
             </button>
           </form>
         </div>
-      </div>
+      </main>
     );
   }
 
-  const selectedStudent = students.find((s) => s.id === selectedStudentId);
+  const selectedStudent = selectedStudentId ? studentMap.get(selectedStudentId) : undefined;
+  const studentNotesStatus = selectedStudentId
+    ? (studentNotesStatusById[selectedStudentId] ?? "")
+    : "";
 
   return (
     <div className="teacher-cabinet">
-      {toastMessage && <div className="teacher-toast">{toastMessage}</div>}
+      {toastMessage && (
+        <div className="teacher-toast" role="status">
+          {toastMessage}
+        </div>
+      )}
+
+      <input
+        ref={importFileInputRef}
+        type="file"
+        accept=".excalidraw,application/json"
+        className="teacher-hidden-input"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          const targetId = importTargetBoardIdRef.current;
+          e.target.value = "";
+          importTargetBoardIdRef.current = null;
+          if (file && targetId) {
+            void handleImportExcalidraw(targetId, file);
+          }
+        }}
+      />
 
       <header className="teacher-header">
         <div className="teacher-header-left">
-          <h1 className="teacher-title">{RU_STRINGS.teacherCabinetTitle}</h1>
-          <span className="teacher-name">{teacher.name}</span>
+          <div className="teacher-brand">
+            <PoleLogo size={24} />
+            <h1 className="teacher-title">{RU_STRINGS.brandName}</h1>
+            <span className="teacher-title-sep">·</span>
+            <span className="teacher-title-suffix">{RU_STRINGS.cabinetBrandSuffix}</span>
+          </div>
         </div>
         <div className="teacher-header-right">
+          <span className="teacher-name">{teacher.name}</span>
           <button type="button" className="button-secondary" onClick={handleLogout}>
             {RU_STRINGS.teacherLogoutButton}
           </button>
@@ -503,10 +820,13 @@ export default function TeacherCabinet() {
             <h2>{RU_STRINGS.studentsTitle}</h2>
             <button
               type="button"
-              className="button-primary-sm"
+              className="sidebar-add-btn"
               onClick={() => setIsAddingStudent((prev) => !prev)}
+              aria-label={RU_STRINGS.addStudentButton}
+              aria-expanded={isAddingStudent}
+              title={RU_STRINGS.addStudentButton}
             >
-              {RU_STRINGS.addStudentButton}
+              +
             </button>
           </div>
 
@@ -516,17 +836,25 @@ export default function TeacherCabinet() {
                 type="text"
                 className="teacher-input-sm"
                 placeholder={RU_STRINGS.studentNickPlaceholder}
+                aria-label={RU_STRINGS.studentNickPlaceholder}
                 value={newStudentNick}
                 onChange={(e) => setNewStudentNick(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setIsAddingStudent(false);
+                  }
+                }}
                 autoFocus
               />
               <div className="add-student-actions">
                 <button type="submit" className="button-primary-sm">
-                  OK
+                  {RU_STRINGS.addButton}
                 </button>
                 <button
                   type="button"
                   className="button-secondary-sm"
+                  aria-label={RU_STRINGS.closeButtonAriaLabel}
                   onClick={() => setIsAddingStudent(false)}
                 >
                   ×
@@ -535,64 +863,118 @@ export default function TeacherCabinet() {
             </form>
           )}
 
-          <div className="students-filter-bar">
-            <button
-              type="button"
-              className={`filter-chip ${selectedStudentId === null ? "active" : ""}`}
-              onClick={() => setSelectedStudentId(null)}
-            >
-              {RU_STRINGS.allStudentsFilter}
-            </button>
-            <button
-              type="button"
-              className="toggle-archived-btn"
-              onClick={() => setShowArchived((prev) => !prev)}
-            >
-              {showArchived ? RU_STRINGS.hideArchivedStudents : RU_STRINGS.showArchivedStudents}
-            </button>
-          </div>
+          <button
+            type="button"
+            className={`student-item student-item-all ${selectedStudentId === null ? "active" : ""}`}
+            aria-current={selectedStudentId === null ? "true" : undefined}
+            onClick={() => setSelectedStudentId(null)}
+            data-testid="filter-all-boards"
+          >
+            <span className="student-nick">{RU_STRINGS.allStudentsFilter}</span>
+            <span className="student-count" data-testid="all-boards-count">
+              {allBoards.length}
+            </span>
+          </button>
 
           <ul className="students-list">
-            {students.map((st) => (
-              <li
-                key={st.id}
-                className={`student-item ${st.id === selectedStudentId ? "active" : ""} ${
-                  st.archived ? "archived" : ""
-                }`}
-                onClick={() => setSelectedStudentId(st.id)}
-              >
-                <span className="student-nick">{st.nickname}</span>
-                <button
-                  type="button"
-                  className="archive-btn"
-                  title={
-                    st.archived
-                      ? RU_STRINGS.unarchiveStudentButton
-                      : RU_STRINGS.archiveStudentButton
-                  }
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleToggleArchiveStudent(st);
-                  }}
+            {students.map((st) => {
+              const count = boardCountByStudent.get(st.id) ?? 0;
+              const isSelected = st.id === selectedStudentId;
+              return (
+                <li
+                  key={st.id}
+                  className={`student-item ${isSelected ? "active" : ""} ${
+                    st.archived ? "archived" : ""
+                  }`}
                 >
-                  {st.archived ? "↺" : "🗄️"}
-                </button>
-              </li>
-            ))}
+                  <button
+                    type="button"
+                    className="student-select-btn"
+                    aria-current={isSelected ? "true" : undefined}
+                    onClick={() => setSelectedStudentId(st.id)}
+                  >
+                    <span className="student-main-meta">
+                      <span className="student-avatar" aria-hidden="true">
+                        {studentInitial(st.nickname)}
+                      </span>
+                      <span className="student-nick">{st.nickname}</span>
+                    </span>
+                    <span className="student-count">{count}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="archive-btn"
+                    title={
+                      st.archived
+                        ? RU_STRINGS.unarchiveStudentButton
+                        : RU_STRINGS.archiveStudentButton
+                    }
+                    aria-label={
+                      st.archived
+                        ? RU_STRINGS.unarchiveStudentButton
+                        : RU_STRINGS.archiveStudentButton
+                    }
+                    onClick={() => handleToggleArchiveStudent(st)}
+                  >
+                    {st.archived ? (
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                        <path d="M3 3v5h5" />
+                      </svg>
+                    ) : (
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <rect x="3" y="4" width="18" height="4" rx="1" />
+                        <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8" />
+                        <path d="M10 12h4" />
+                      </svg>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
             {students.length === 0 && (
               <li className="no-items-label">{RU_STRINGS.noStudentsMessage}</li>
             )}
           </ul>
 
+          <button
+            type="button"
+            className="toggle-archived-btn"
+            onClick={() => setShowArchived((prev) => !prev)}
+          >
+            {showArchived ? RU_STRINGS.hideArchivedStudents : RU_STRINGS.showArchivedStudents}
+          </button>
+
           {selectedStudent && (
             <div className="student-notes-section">
               <div className="student-notes-header">
-                <h3>Заметки к ученику</h3>
+                <h3>{RU_STRINGS.studentNotesHeading}</h3>
                 {studentNotesStatus && <span className="save-status">{studentNotesStatus}</span>}
               </div>
               <textarea
                 className="teacher-textarea"
-                rows={4}
+                rows={3}
+                aria-label={RU_STRINGS.studentNotesHeading}
                 value={studentNotesDraft}
                 onChange={(e) => handleStudentNotesChange(e.target.value)}
                 placeholder={RU_STRINGS.studentNotesPlaceholder}
@@ -609,109 +991,251 @@ export default function TeacherCabinet() {
                 {RU_STRINGS.boardsTitle}
                 {selectedStudent ? ` — ${selectedStudent.nickname}` : ""}
               </h2>
-              <span className="boards-count">Всего: {boards.length}</span>
+              <span className="boards-count">{visibleBoards.length}</span>
             </div>
-            <button
-              type="button"
-              className="button-primary create-board-btn"
-              onClick={handleCreateBoardOneClick}
-            >
-              ⚡ {RU_STRINGS.createBoardOneClick}
-            </button>
+
+            <div className="boards-controls">
+              <div className="boards-search-wrap">
+                <svg
+                  className="boards-search-icon"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+                <input
+                  type="search"
+                  className="boards-search-input"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={RU_STRINGS.boardsSearchPlaceholder}
+                  aria-label={RU_STRINGS.boardsSearchPlaceholder}
+                  data-testid="boards-search-input"
+                />
+              </div>
+              <button
+                type="button"
+                className="button-primary create-board-btn"
+                onClick={handleCreateBoardOneClick}
+                data-testid="create-board-button"
+              >
+                + {RU_STRINGS.createBoardOneClick}
+              </button>
+            </div>
           </div>
 
           <div className="boards-grid">
-            {boards.map((b) => {
-              const linkedStudent = students.find((s) => s.id === b.student_id);
+            {visibleBoards.map((b) => {
+              const linkedStudent = b.student_id ? studentMap.get(b.student_id) : undefined;
+              const isMenuOpen = openMenuBoardId === b.id;
+              const isRenaming = renamingBoardId === b.id;
+
               return (
-                <article key={b.id} className="board-card">
+                <article key={b.id} className="board-card" data-testid={`board-card-${b.id}`}>
                   <div className="board-card-header">
-                    <h3 className="board-card-title">{b.title}</h3>
+                    <div className="board-card-title-row">
+                      {isRenaming ? (
+                        <form
+                          className="board-rename-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleSubmitRenameBoard(b);
+                          }}
+                        >
+                          <input
+                            type="text"
+                            className="board-rename-input"
+                            aria-label={RU_STRINGS.renameBoardButton}
+                            value={renameDraft}
+                            maxLength={100}
+                            disabled={isSavingRename}
+                            autoFocus
+                            data-testid={`board-rename-input-${b.id}`}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                handleCancelRenameBoard();
+                              }
+                            }}
+                          />
+                          <button
+                            type="submit"
+                            className="button-primary-sm"
+                            disabled={isSavingRename}
+                            data-testid={`board-rename-save-${b.id}`}
+                          >
+                            {RU_STRINGS.confirmButton}
+                          </button>
+                          <button
+                            type="button"
+                            className="button-secondary-sm"
+                            aria-label={RU_STRINGS.closeButtonAriaLabel}
+                            disabled={isSavingRename}
+                            onClick={handleCancelRenameBoard}
+                          >
+                            ×
+                          </button>
+                        </form>
+                      ) : (
+                        <h3 className="board-card-title" title={b.title}>
+                          {b.title}
+                        </h3>
+                      )}
+
+                      {!isRenaming && (
+                        <span
+                          className={`board-backup-status ${b.last_backup_at ? "has-backup" : ""}`}
+                          title={
+                            b.last_backup_at
+                              ? new Date(b.last_backup_at).toLocaleString("ru-RU")
+                              : ""
+                          }
+                        >
+                          {b.last_backup_at
+                            ? `${RU_STRINGS.backupStatusPrefix} ${formatDateTime(b.last_backup_at)}`
+                            : formatDate(b.created_at)}
+                        </span>
+                      )}
+                    </div>
+
                     <div className="board-card-meta">
                       {linkedStudent && (
                         <span className="student-badge">{linkedStudent.nickname}</span>
                       )}
-                      <span className="board-date">{formatDate(b.created_at)}</span>
-                      <span
-                        className="board-backup-status"
-                        title={
-                          b.last_backup_at ? new Date(b.last_backup_at).toLocaleString("ru-RU") : ""
-                        }
-                      >
-                        {b.last_backup_at
-                          ? `${RU_STRINGS.backupStatusPrefix} ${formatDateTime(b.last_backup_at)}`
-                          : RU_STRINGS.noBackupText}
-                      </span>
+                      {b.last_backup_at ? (
+                        <span className="board-date">{formatDate(b.created_at)}</span>
+                      ) : (
+                        <span className="board-date-muted">{RU_STRINGS.noBackupText}</span>
+                      )}
                     </div>
                   </div>
 
                   <textarea
                     className="board-notes-input"
                     rows={2}
+                    aria-label={`${RU_STRINGS.boardNotesPlaceholder} (${b.title})`}
                     value={boardNotesDrafts[b.id] ?? b.notes ?? ""}
                     onChange={(e) => handleBoardNotesChange(b.id, e.target.value)}
                     placeholder={RU_STRINGS.boardNotesPlaceholder}
                   />
 
                   <div className="board-card-actions">
-                    <a
-                      href={`/b/${b.id}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="button-primary-sm"
-                    >
-                      {RU_STRINGS.openBoardButton}
-                    </a>
-                    <button
-                      type="button"
-                      className="button-secondary-sm"
-                      onClick={() => handleCopyLink(b.id)}
-                    >
-                      {RU_STRINGS.copyBoardLinkButton}
-                    </button>
-                    <button
-                      type="button"
-                      className="button-secondary-sm"
-                      onClick={() => handleDuplicateBoard(b)}
-                    >
-                      {RU_STRINGS.duplicateBoardButton}
-                    </button>
-                    <button
-                      type="button"
-                      className="button-secondary-sm"
-                      onClick={() => handleOpenRestoreModal(b)}
-                    >
-                      {RU_STRINGS.restoreBoardButton}
-                    </button>
-                    <label className="button-secondary-sm board-import-label">
-                      {RU_STRINGS.importBoardButton}
-                      <input
-                        type="file"
-                        accept=".excalidraw,application/json"
-                        style={{ display: "none" }}
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) {
-                            handleImportExcalidraw(b.id, file);
-                            e.target.value = "";
+                    <div className="board-card-actions-left">
+                      <a
+                        href={`/b/${b.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="button-primary-sm"
+                      >
+                        {RU_STRINGS.openBoardButton}
+                      </a>
+                      <button
+                        type="button"
+                        className="button-secondary-sm"
+                        onClick={() => handleCopyLink(b.id)}
+                      >
+                        {RU_STRINGS.copyBoardLinkButton}
+                      </button>
+                    </div>
+
+                    <div className="board-more-wrapper">
+                      <button
+                        type="button"
+                        className="board-more-btn"
+                        aria-label={RU_STRINGS.boardMoreActionsLabel}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                        data-testid={`board-more-btn-${b.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (openMenuBoardId === b.id) {
+                            setOpenMenuBoardId(null);
+                            return;
                           }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setMenuFlipUp(rect.bottom + 210 > window.innerHeight);
+                          setOpenMenuBoardId(b.id);
                         }}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      className="button-danger-sm"
-                      onClick={() => handleDeleteBoard(b.id)}
-                    >
-                      {RU_STRINGS.deleteBoardButton}
-                    </button>
+                      >
+                        •••
+                      </button>
+
+                      {isMenuOpen && (
+                        <div
+                          className={`board-more-menu ${menuFlipUp ? "board-more-menu-up" : ""}`}
+                          role="menu"
+                          data-testid={`board-more-menu-${b.id}`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="board-more-item"
+                            data-testid={`board-rename-action-${b.id}`}
+                            onClick={() => handleStartRenameBoard(b)}
+                          >
+                            {RU_STRINGS.renameBoardButton}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="board-more-item"
+                            onClick={() => handleDuplicateBoard(b)}
+                          >
+                            {RU_STRINGS.duplicateBoardButton}
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="board-more-item"
+                            onClick={() => handleOpenRestoreModal(b)}
+                          >
+                            {RU_STRINGS.restoreBoardButton}…
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="board-more-item"
+                            onClick={() => {
+                              setOpenMenuBoardId(null);
+                              importTargetBoardIdRef.current = b.id;
+                              importFileInputRef.current?.click();
+                            }}
+                          >
+                            {RU_STRINGS.importBoardButton}
+                          </button>
+                          <div className="board-more-divider" role="separator" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="board-more-item board-more-item-danger"
+                            onClick={() => handleDeleteBoard(b.id)}
+                          >
+                            {RU_STRINGS.deleteBoardButton}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </article>
               );
             })}
-            {boards.length === 0 && (
+            {visibleBoards.length === 0 && (
               <div className="no-boards-card">
-                <p>{RU_STRINGS.noBoardsMessage}</p>
+                <p>
+                  {searchQuery.trim()
+                    ? RU_STRINGS.noBoardsSearchMessage
+                    : RU_STRINGS.noBoardsMessage}
+                </p>
               </div>
             )}
           </div>
@@ -719,9 +1243,21 @@ export default function TeacherCabinet() {
       </div>
 
       {restoreModalBoard && (
-        <div className="modal-backdrop">
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="restore-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isRestoring) {
+              setRestoreModalBoard(null);
+            }
+          }}
+        >
           <div className="modal-card">
-            <h2 className="modal-title">{RU_STRINGS.restoreModalTitle}</h2>
+            <h2 id="restore-modal-title" className="modal-title">
+              {RU_STRINGS.restoreModalTitle}
+            </h2>
             <p className="modal-subtitle">
               {RU_STRINGS.restoreModalSubtitle} ({restoreModalBoard.title})
             </p>
@@ -734,7 +1270,7 @@ export default function TeacherCabinet() {
                     <div>
                       <strong>{formatDateTime(localBackupInfo.backed_up_at)}</strong>
                       <span className="restore-element-count">
-                        ({localBackupInfo.element_count} элементов)
+                        {RU_STRINGS.elementsCountPrefix} {localBackupInfo.element_count}
                       </span>
                     </div>
                     <button
@@ -748,7 +1284,7 @@ export default function TeacherCabinet() {
                   </div>
                 ) : (
                   <p className="restore-empty-text">
-                    {isLoadingBackups ? "Загрузка..." : RU_STRINGS.noLocalBackupText}
+                    {isLoadingBackups ? RU_STRINGS.loadingText : RU_STRINGS.noLocalBackupText}
                   </p>
                 )}
               </div>
@@ -779,7 +1315,7 @@ export default function TeacherCabinet() {
                   </div>
                 ) : (
                   <p className="restore-empty-text">
-                    {isLoadingBackups ? "Загрузка..." : RU_STRINGS.noGitBackupsText}
+                    {isLoadingBackups ? RU_STRINGS.loadingText : RU_STRINGS.noGitBackupsText}
                   </p>
                 )}
               </div>
@@ -792,7 +1328,7 @@ export default function TeacherCabinet() {
                 disabled={isRestoring}
                 onClick={() => setRestoreModalBoard(null)}
               >
-                {RU_STRINGS.nickCancelButton}
+                {RU_STRINGS.closeButtonAriaLabel}
               </button>
             </div>
           </div>

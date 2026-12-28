@@ -7,10 +7,20 @@ export const RU_LOCALE_CODE = "ru-RU" as const;
 
 export const RU_STRINGS = {
   langCode: RU_LOCALE_CODE,
-  appTitle: "Онлайн-доска для уроков",
-  canvasAriaLabel: "Холст онлайн-доски для урока",
+  brandName: "Поле",
+  appTitle: "Поле — онлайн-доска",
+  cabinetBrandSuffix: "Кабинет",
+  boardPageTitle: "Поле — урок",
+  cabinetPageTitle: "Поле — Кабинет",
+  canvasAriaLabel: "Холст онлайн-доски «Поле»",
   rootElementMissingError: "Корневой элемент #root не найден в DOM",
   loadingCanvas: "Загрузка холста…",
+  loadingCabinet: "Загрузка кабинета…",
+
+  // Chunk load ErrorBoundary (post-deploy skew recovery)
+  chunkErrorTitle: "Появилось обновление «Поля»",
+  chunkErrorDescription: "Перезагрузите страницу, чтобы открыть актуальную версию.",
+  reloadPageButton: "Обновить страницу",
 
   // Production root (/) and invalid board route (/b/:id) screens
   openTeacherBoardLinkTitle: "Вход на доску по ссылке",
@@ -43,12 +53,12 @@ export const RU_STRINGS = {
   penModeToggleTitle:
     "Авто: пальцы и стилус работают свободно, ладонь блокируется во время письма стилусом. Вкл: рисование только стилусом.",
 
-  // Scene file (.excalidraw) export, import, and server error banners
+  // Scene file export, import, and server error banners
   saveExcalidrawFileButton: "Сохранить",
-  saveExcalidrawFileTitle: "Сохранить доску в файл .excalidraw",
+  saveExcalidrawFileTitle: "Сохранить доску в файл",
   openExcalidrawFileButton: "Открыть",
-  openExcalidrawFileTitle: "Открыть файл .excalidraw",
-  fileImportError: "Не удалось прочитать файл .excalidraw: проверьте формат JSON.",
+  openExcalidrawFileTitle: "Открыть сохранённый файл доски",
+  fileImportError: "Не удалось прочитать файл доски: проверьте формат.",
   boardTooLargeError:
     "Превышен максимальный размер доски (не более 20 000 элементов или 20 МБ). Удалите лишние элементы или создайте новую доску.",
   boardNotSavedError: "Доска повреждена, изменения не сохраняются. Сообщите преподавателю",
@@ -65,17 +75,23 @@ export const RU_STRINGS = {
   // Teacher Cabinet (T3)
   teacherCabinetTitle: "Кабинет преподавателя",
   teacherCabinetShortLabel: "Кабинет",
-  teacherLoginTitle: "Вход для преподавателя",
+  teacherLoginTitle: "Вход в кабинет",
   teacherLoginSubtitle: "Введите секретный токен доступа к кабинету.",
   teacherTokenLabel: "Токен преподавателя",
-  teacherTokenPlaceholder: "Вставьте секретный токен...",
+  teacherTokenPlaceholder: "Вставьте секретный токен…",
   teacherLoginButton: "Войти",
   teacherLogoutButton: "Выйти",
   teacherLoginError: "Неверный токен доступа",
+  networkErrorRetry: "Нет связи с сервером. Проверьте подключение и попробуйте снова.",
+  boardActionErrorToast: "Не удалось выполнить действие. Попробуйте ещё раз.",
+  addButton: "Добавить",
+  confirmButton: "Сохранить",
+  closeButtonAriaLabel: "Закрыть",
   studentsTitle: "Ученики",
   addStudentButton: "+ Ученик",
   studentNickPlaceholder: "Имя или ник ученика",
-  studentNotesPlaceholder: "Заметки к ученику (класс, расписание, цели)...",
+  studentNotesHeading: "Заметка об ученике",
+  studentNotesPlaceholder: "Заметки к ученику (класс, расписание, цели)…",
   showArchivedStudents: "Показать архив",
   hideArchivedStudents: "Скрыть архив",
   archiveStudentButton: "В архив",
@@ -83,26 +99,35 @@ export const RU_STRINGS = {
   noStudentsMessage: "Список учеников пуст. Добавьте первого ученика.",
   boardsTitle: "Доски",
   allStudentsFilter: "Все доски",
-  createBoardOneClick: "Создать доску в 1 клик",
+  boardsSearchPlaceholder: "Поиск досок…",
+  createBoardOneClick: "Новая доска",
   boardCreatedToast: "Доска создана, ссылка скопирована!",
   openBoardButton: "Открыть",
-  copyBoardLinkButton: "Скопировать ссылку",
+  copyBoardLinkButton: "Ссылка",
+  renameBoardButton: "Переименовать",
+  boardMoreActionsLabel: "Ещё действия",
+  boardRenamedToast: "Название обновлено",
+  boardRenameErrorToast: "Не удалось переименовать доску.",
   linkCopiedToast: "Ссылка скопирована!",
   duplicateBoardButton: "Дублировать",
+  boardDuplicatedToast: "Доска скопирована",
   deleteBoardButton: "Удалить",
   deleteBoardConfirm:
     "Вы уверены, что хотите удалить эту доску? Все активные подключения будут закрыты.",
-  boardNotesPlaceholder: "Заметки к уроку и домашнее задание...",
-  noBoardsMessage: "У этого ученика пока нет досок. Нажмите «Создать доску в 1 клик».",
-  savingStatus: "Сохранение...",
+  boardNotesPlaceholder: "Заметки к уроку и домашнее задание…",
+  noBoardsMessage: "Досок пока нет. Нажмите «+ Новая доска».",
+  noBoardsSearchMessage: "По запросу ничего не найдено.",
+  savingStatus: "Сохранение…",
   savedStatus: "Сохранено",
+  loadingText: "Загрузка…",
+  elementsCountPrefix: "Элементов:",
   goToTeacherCabinet: "Перейти в кабинет преподавателя",
 
   // Backups and Restore (T5)
   backupStatusPrefix: "Бэкап:",
   noBackupText: "Бэкап: нет",
   restoreBoardButton: "Откатить",
-  importBoardButton: "Импорт .excalidraw",
+  importBoardButton: "Импорт файла",
   restoreModalTitle: "Откат и резервные копии",
   restoreModalSubtitle: "Выберите точку восстановления для этой доски.",
   localBackupTitle: "Локальный снимок (быстрый откат)",
@@ -124,14 +149,21 @@ export const RU_STRINGS = {
   followModeReattach: "Вернуться к",
   canvasHint: "Зум: колёсико мыши. Перемещение: колёсико-клик, Пробел или инструмент «Рука»",
   jumpToUserPrefix: "Перейти к",
+  jumpToUserAction: "Перейти",
 
   // History, Colors & Tablet UX
+  historyActionsAriaLabel: "История действий",
   undoButtonLabel: "Назад",
   undoButtonTitle: "Отменить (Ctrl+Z)",
   redoButtonLabel: "Вперёд",
   redoButtonTitle: "Повторить (Ctrl+Shift+Z)",
   customColorLabel: "Выбрать любой цвет",
   strokeColorsAriaLabel: "Цвета линии",
+
+  // Canvas background patterns
+  canvasPatternGrid: "Фон: Клетка",
+  canvasPatternDots: "Фон: Точки",
+  canvasPatternClean: "Фон: Чистый",
 
   // PDF Import & Annotation
   importPdfButton: "PDF",
@@ -151,6 +183,27 @@ export const RU_STRINGS = {
   pdfProgressPrefix: "Подготовка страницы",
   pdfInsertButton: "Вставить на доску",
   pdfImportingButton: "Вставляем…",
+
+  // Help modal (Pole)
+  helpButtonTitle: "Справка",
+  helpButtonAriaLabel: "Открыть справку по доске «Поле»",
+  helpModalTitle: "Справка — Поле",
+  helpModalClose: "Закрыть",
+  helpNavTitle: "Навигация",
+  helpNavWheel: "Зум: колёсико мыши (без Ctrl)",
+  helpNavPan: "Перемещение: средняя кнопка, Пробел + мышь или «Рука»",
+  helpNavTablet: "Планшет: два пальца — масштаб и сдвиг",
+  helpToolsTitle: "Инструменты",
+  helpToolSelect: "Выделение",
+  helpToolPen: "Карандаш",
+  helpToolText: "Текст",
+  helpToolEraser: "Ластик (не стирает фото и PDF)",
+  helpToolLaser: "Лазерная указка",
+  helpToolHistory: "Отмена / Повтор",
+  helpFilesTitle: "Картинки и PDF",
+  helpFilesPaste: "Вставить картинку: Ctrl+V или перетащить на холст",
+  helpFilesPdf: "Загрузить PDF: кнопка «PDF» в верхней панели (у преподавателя)",
+  helpFilesDelete: "Удалить фото или страницу PDF: выделите и нажмите Delete",
 } as const;
 
 export const RU = RU_STRINGS;
