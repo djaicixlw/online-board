@@ -19,8 +19,12 @@ import {
 import { computePdfPagePlacements, parsePageSelection } from "../src/pdf/pdf-import.js";
 import {
   CANVAS_PATTERN_STORAGE_KEY,
+  isBoardUiTheme,
   loadCanvasPattern,
+  loadUiTheme,
   saveCanvasPattern,
+  saveUiTheme,
+  UI_THEME_STORAGE_KEY,
 } from "../src/board/canvas-pattern.js";
 
 describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency", () => {
@@ -961,6 +965,60 @@ describe("Task T5 Part B: Canvas Polish, Eraser Guard & Text Editing Concurrency
     try {
       expect(loadCanvasPattern()).toBe("grid");
       expect(() => saveCanvasPattern("clean")).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("isBoardUiTheme, loadUiTheme and saveUiTheme default to light and handle errors safely", () => {
+    expect(isBoardUiTheme("light")).toBe(true);
+    expect(isBoardUiTheme("dark")).toBe(true);
+    expect(isBoardUiTheme("evening")).toBe(false);
+    expect(isBoardUiTheme(null)).toBe(false);
+
+    vi.stubGlobal("window", undefined);
+    try {
+      expect(loadUiTheme()).toBe("light");
+      expect(() => saveUiTheme("dark")).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const store = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          store.set(key, value);
+        },
+      },
+    });
+    try {
+      expect(loadUiTheme()).toBe("light");
+      saveUiTheme("dark");
+      expect(store.get(UI_THEME_STORAGE_KEY)).toBe("dark");
+      expect(loadUiTheme()).toBe("dark");
+      saveUiTheme("light");
+      expect(loadUiTheme()).toBe("light");
+      store.set(UI_THEME_STORAGE_KEY, "invalid");
+      expect(loadUiTheme()).toBe("light");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: () => {
+          throw new Error("SecurityError");
+        },
+        setItem: () => {
+          throw new Error("QuotaExceededError");
+        },
+      },
+    });
+    try {
+      expect(loadUiTheme()).toBe("light");
+      expect(() => saveUiTheme("dark")).not.toThrow();
     } finally {
       vi.unstubAllGlobals();
     }

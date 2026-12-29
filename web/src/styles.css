@@ -52,13 +52,14 @@ body,
   color: var(--pole-text);
 }
 
+/* Evening mode: dark Stone & Sage UI chrome + calm warm stone-paper canvas (#e2e2db) with zero inversion */
 .board-viewport[data-theme="dark"] {
-  --pole-canvas: #141413;
+  --pole-canvas: #e2e2db;
   --pole-bar: #1c1c1a;
   --pole-surface: #252522;
-  --pole-surface-hover: #2f2f2b;
-  --pole-border: #33332f;
-  --pole-border-strong: #464640;
+  --pole-surface-hover: #30302b;
+  --pole-border: #363631;
+  --pole-border-strong: #4a4a43;
   --pole-text: #ecebe6;
   --pole-text-secondary: #cfcdc5;
   --pole-text-muted: #9a978e;
@@ -67,8 +68,8 @@ body,
   --pole-accent-soft: #1b2f29;
   --pole-accent-border: #2e594c;
   --pole-accent-text: #b7e2d5;
-  --pole-grid-line: rgba(255, 255, 255, 0.075);
-  --pole-grid-dot: rgba(255, 255, 255, 0.18);
+  --pole-grid-line: rgba(28, 25, 23, 0.085);
+  --pole-grid-dot: rgba(28, 25, 23, 0.21);
   --pole-danger: #f87171;
   --pole-danger-soft: #3b1717;
   --pole-danger-border: #7f1d1d;
@@ -76,34 +77,113 @@ body,
   color: var(--pole-text);
 }
 
-/* Higher specificity beats lazy-loaded @excalidraw/excalidraw/index.css (.excalidraw.theme--dark) */
+/* Comprehensive Stone & Sage overrides beat lazy-loaded @excalidraw/excalidraw/index.css */
 .board-viewport[data-theme] .excalidraw {
+  --theme-filter: none;
   --color-primary: var(--pole-accent);
   --color-primary-darker: var(--pole-accent-hover);
   --color-primary-darkest: var(--pole-accent-text);
   --color-primary-light: var(--pole-accent-soft);
+  --color-primary-light-darker: var(--pole-accent-border);
   --color-primary-hover: var(--pole-accent-hover);
   --color-brand-hover: var(--pole-accent-hover);
   --color-brand-active: var(--pole-accent-hover);
+  --color-selection: var(--pole-accent);
   --color-surface-primary-container: var(--pole-accent-soft);
   --color-on-primary-container: var(--pole-accent-text);
   --color-surface-high: var(--pole-surface-hover);
+  --color-surface-low: var(--pole-bar);
+  --color-surface-mid: var(--pole-bar);
+  --color-surface-lowest: var(--pole-surface);
+  --color-on-surface: var(--pole-text);
+  --text-primary-color: var(--pole-text);
+  --icon-fill-color: var(--pole-text);
+  --color-border-outline: var(--pole-border-strong);
+  --color-border-outline-variant: var(--pole-border);
+  --default-border-color: var(--pole-border);
+  --island-bg-color: var(--pole-surface);
+  --sidebar-bg-color: var(--pole-surface);
+  --sidebar-border-color: var(--pole-border);
+  --popup-bg-color: var(--pole-surface);
+  --popup-secondary-bg-color: var(--pole-bar);
+  --popup-text-color: var(--pole-text);
+  --input-bg-color: var(--pole-surface);
+  --input-border-color: var(--pole-border-strong);
+  --input-hover-bg-color: var(--pole-surface-hover);
+  --input-label-color: var(--pole-text-secondary);
+  --button-gray-1: var(--pole-bar);
+  --button-gray-2: var(--pole-surface-hover);
+  --button-gray-3: var(--pole-border-strong);
+  --button-hover-bg: var(--pole-surface-hover);
+  --button-active-bg: var(--pole-surface-hover);
+  --button-active-border: var(--pole-accent);
+  --keybinding-color: var(--pole-text-muted);
+  --color-slider-track: var(--pole-accent-border);
+  --color-slider-thumb: var(--pole-accent);
+  --focus-highlight-color: var(--pole-accent-border);
+  --select-highlight-color: var(--pole-accent);
+  --link-color: var(--pole-accent);
+  --color-logo-text: var(--pole-text);
 }
 
-.board-viewport[data-theme="dark"] .excalidraw.theme--dark {
+.board-viewport[data-theme="dark"] .excalidraw {
+  --theme-filter: none;
   --island-bg-color: #1c1c1a;
-  --color-surface-low: #1c1c1a;
-  --color-surface-mid: #252522;
-  --color-surface-high: var(--pole-surface-hover);
-  --color-primary: var(--pole-accent);
-  --color-primary-darker: var(--pole-accent-hover);
-  --color-primary-darkest: var(--pole-accent-text);
-  --color-primary-light: var(--pole-accent-soft);
-  --color-primary-hover: var(--pole-accent-hover);
-  --color-brand-hover: var(--pole-accent-hover);
-  --color-brand-active: var(--pole-accent-hover);
-  --color-surface-primary-container: var(--pole-accent-soft);
-  --color-on-primary-container: var(--pole-accent-text);
+  --sidebar-bg-color: #1c1c1a;
+  --color-surface-low: #252522;
+  --color-surface-mid: #1c1c1a;
+  --color-surface-high: #30302b;
+  --color-surface-lowest: #181816;
+  --popup-bg-color: #252522;
+  --popup-secondary-bg-color: #1c1c1a;
+  --input-bg-color: #181816;
+  --button-gray-1: #2f2f2b;
+  --button-gray-2: #252522;
+  --button-gray-3: #363631;
+  /* Dark sage selection box/handles on #e2e2db evening paper for crisp contrast */
+  --color-selection: #2b6e5c;
+  --shadow-island: 0 2px 12px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--pole-border);
+  --dropdown-icon: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="292.4" height="292.4" viewBox="0 0 292 292"><path fill="%23cfcdc5" d="M287 197L159 69c-4-3-8-5-13-5s-9 2-13 5L5 197c-3 4-5 8-5 13s2 9 5 13c4 4 8 5 13 5h256c5 0 9-1 13-5s5-8 5-13-1-9-5-13z"/></svg>');
+}
+
+/* Defense-in-depth: never apply CSS invert/hue-rotate filter to canvas elements */
+.board-viewport .excalidraw canvas {
+  filter: none !important;
+}
+
+/* Ensure WelcomeScreen watermark remains legible on #e2e2db evening paper */
+.board-viewport[data-theme="dark"] .excalidraw .welcome-screen-center__heading {
+  color: rgba(28, 25, 23, 0.45);
+}
+
+/* Override Excalidraw's hardcoded blue checkboxes with Sage tokens */
+.board-viewport .excalidraw .Checkbox:hover:not(.is-checked) .Checkbox-box:not(:focus) {
+  box-shadow: 0 0 0 2px var(--pole-accent);
+}
+
+.board-viewport .excalidraw .Checkbox:active .Checkbox-box {
+  box-shadow: 0 0 2px 1px inset var(--pole-accent-hover) !important;
+}
+
+.board-viewport .excalidraw .Checkbox:hover .Checkbox-box {
+  background-color: var(--pole-accent-soft);
+}
+
+.board-viewport .excalidraw .Checkbox.is-checked .Checkbox-box {
+  background-color: var(--pole-accent-soft);
+}
+
+.board-viewport .excalidraw .Checkbox.is-checked:hover .Checkbox-box {
+  background-color: var(--pole-accent-border);
+}
+
+.board-viewport .excalidraw .Checkbox .Checkbox-box {
+  box-shadow: 0 0 0 2px var(--pole-accent);
+  color: var(--pole-accent);
+}
+
+.board-viewport .excalidraw .Checkbox .Checkbox-box:focus {
+  box-shadow: 0 0 0 3px var(--pole-accent-border);
 }
 
 .board-loading-screen {
@@ -385,7 +465,7 @@ body,
   margin: 0;
   font-size: 12px;
   font-weight: 500;
-  color: #475569;
+  color: var(--pole-text-secondary);
   padding: 0;
 }
 
@@ -485,15 +565,15 @@ body,
   height: 32px;
   padding: 0 6px;
   border-radius: 8px;
-  border: 1px solid #e2e8f0;
-  background: #f8fafc;
-  color: #1e293b;
+  border: 1px solid var(--pole-border);
+  background: var(--pole-bar);
+  color: var(--pole-text);
   cursor: pointer;
   touch-action: manipulation;
 }
 
 .board-width-btn:hover {
-  background: #e2e8f0;
+  background: var(--pole-surface-hover);
 }
 
 .board-width-btn-active {
@@ -544,13 +624,13 @@ body,
   box-shadow: 0 0 0 2px var(--pole-accent-soft);
 }
 
-.board-viewport[data-theme="dark"] .board-width-btn {
+.board-viewport[data-theme="dark"] .board-width-btn:not(.board-width-btn-active) {
   background: var(--pole-surface);
   border-color: var(--pole-border);
   color: var(--pole-text);
 }
 
-.board-viewport[data-theme="dark"] .board-width-btn:hover {
+.board-viewport[data-theme="dark"] .board-width-btn:not(.board-width-btn-active):hover {
   background: var(--pole-surface-hover);
 }
 
@@ -745,15 +825,15 @@ body,
 .board-pdf-chip {
   padding: 4px 10px;
   border-radius: 6px;
-  border: 1px solid #cbd5e1;
-  background: #f8fafc;
-  color: #334155;
+  border: 1px solid var(--pole-border);
+  background: var(--pole-bar);
+  color: var(--pole-text-secondary);
   font-size: 12px;
   cursor: pointer;
 }
 
 .board-pdf-chip:hover:not(:disabled) {
-  background: #e2e8f0;
+  background: var(--pole-surface-hover);
 }
 
 .board-pdf-toggle-row {
@@ -765,9 +845,9 @@ body,
 .board-pdf-option {
   padding: 8px 10px;
   border-radius: 8px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #334155;
+  border: 1px solid var(--pole-border);
+  background: var(--pole-surface);
+  color: var(--pole-text-secondary);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -775,7 +855,7 @@ body,
 }
 
 .board-pdf-option:hover:not(:disabled) {
-  background: #f8fafc;
+  background: var(--pole-bar);
 }
 
 .board-pdf-option-active {

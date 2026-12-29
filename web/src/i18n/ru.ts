@@ -160,10 +160,12 @@ export const RU_STRINGS = {
   customColorLabel: "Выбрать любой цвет",
   strokeColorsAriaLabel: "Цвета линии",
 
-  // Canvas background patterns
+  // Canvas background patterns & UI theme
   canvasPatternGrid: "Фон: Клетка",
   canvasPatternDots: "Фон: Точки",
   canvasPatternClean: "Фон: Чистый",
+  themeSwitchToEvening: "Вечерняя тема",
+  themeSwitchToLight: "Светлая тема",
 
   // PDF Import & Annotation
   importPdfButton: "PDF",

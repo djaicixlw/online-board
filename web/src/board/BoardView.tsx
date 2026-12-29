@@ -44,7 +44,14 @@ import {
   normalizePointerKind,
   shouldSuppressTouchOrPalmDrawing,
 } from "../input/pen-guard.js";
-import { loadCanvasPattern, saveCanvasPattern, type CanvasPattern } from "./canvas-pattern.js";
+import {
+  loadCanvasPattern,
+  loadUiTheme,
+  saveCanvasPattern,
+  saveUiTheme,
+  type BoardUiTheme,
+  type CanvasPattern,
+} from "./canvas-pattern.js";
 import { BOARD_STROKE_COLORS, registerUnifiedBoardActions } from "./custom-actions.js";
 import {
   buildErasableIndex,
@@ -193,9 +200,15 @@ export default function BoardView({ boardId }: { boardId: string }) {
   const collabMenuRef = useRef<HTMLDivElement | null>(null);
   const [isHelpOpen, setIsHelpOpen] = useState<boolean>(false);
   const [isTeacher, setIsTeacher] = useState<boolean>(false);
-  const [boardTheme, setBoardTheme] = useState<"light" | "dark">("light");
-  const boardThemeRef = useRef<"light" | "dark">("light");
-  boardThemeRef.current = boardTheme;
+  const [boardTheme, setBoardTheme] = useState<BoardUiTheme>(() => loadUiTheme());
+
+  const handleToggleTheme = useCallback(() => {
+    setBoardTheme((prev) => {
+      const next: BoardUiTheme = prev === "dark" ? "light" : "dark";
+      saveUiTheme(next);
+      return next;
+    });
+  }, []);
   const [canvasPattern, setCanvasPattern] = useState<CanvasPattern>(() => loadCanvasPattern());
   const [pendingPdfFile, setPendingPdfFile] = useState<File | null>(null);
 
@@ -1104,7 +1117,8 @@ export default function BoardView({ boardId }: { boardId: string }) {
           sX,
           sY,
           zVal,
-          boardThemeRef.current === "dark",
+          // Evening mode keeps a warm light-stone paper canvas (#e2e2db) with zero inversion
+          false,
           nowPerf,
         );
       }
@@ -1935,6 +1949,12 @@ export default function BoardView({ boardId }: { boardId: string }) {
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
           target.isContentEditable);
+      if (!isEditable && e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyD") {
+        e.preventDefault();
+        e.stopPropagation();
+        handleToggleTheme();
+        return;
+      }
       if (!isEditable && e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         e.stopPropagation();
@@ -1944,7 +1964,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
     };
     window.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
-  }, [isHelpOpen, isNickDialogOpen, pendingPdfFile, savedNick]);
+  }, [isHelpOpen, isNickDialogOpen, pendingPdfFile, savedNick, handleToggleTheme]);
 
   const { scrollX, scrollY, zoom: zoomValue } = viewport;
 
@@ -1972,7 +1992,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
         export: { saveFileToDisk: true },
         changeViewBackgroundColor: true,
         clearCanvas: true,
-        toggleTheme: true,
+        toggleTheme: false,
       },
     }),
     [],
@@ -2106,8 +2126,6 @@ export default function BoardView({ boardId }: { boardId: string }) {
       }
 
       const curAppState = currentAppState as Record<string, unknown>;
-      const nextTheme = curAppState.theme === "dark" ? "dark" : "light";
-      setBoardTheme((prev) => (prev === nextTheme ? prev : nextTheme));
 
       // Eraser fast-path: skip bindable normalization, counting, and scene updates when elements are unchanged
       if (activeToolType !== "eraser" && !isRemoteOrigin && elementsChanged) {
@@ -2625,6 +2643,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
 
         <Excalidraw
           langCode={RU_LOCALE_CODE}
+          theme="light"
           isCollaborating={true}
           generateIdForFile={handleGenerateIdForFile}
           excalidrawAPI={handleExcalidrawApi}
@@ -2636,7 +2655,15 @@ export default function BoardView({ boardId }: { boardId: string }) {
           <MainMenu>
             <MainMenu.DefaultItems.SaveAsImage />
             <MainMenu.DefaultItems.ClearCanvas />
-            <MainMenu.DefaultItems.ToggleTheme />
+            <MainMenu.Item
+              onSelect={handleToggleTheme}
+              shortcut="Shift+Alt+D"
+              data-testid="toggle-theme"
+            >
+              {boardTheme === "dark"
+                ? RU_STRINGS.themeSwitchToLight
+                : RU_STRINGS.themeSwitchToEvening}
+            </MainMenu.Item>
             <MainMenu.DefaultItems.ChangeCanvasBackground />
             <MainMenu.Separator />
             <MainMenu.Item
