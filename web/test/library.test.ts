@@ -244,4 +244,143 @@ describe("STEM Library Catalog & Engine", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("phys-inclined-plane places the block strictly outside/above the wedge with perpendicular N", () => {
+    const tpl = ALL_LIBRARY_TEMPLATES.find((t) => t.id === "phys-inclined-plane");
+    expect(tpl).toBeDefined();
+    const polys = (tpl?.primitives ?? []).filter((p) => p.kind === "line" && p.closed);
+    // First closed polygon is wedge, second is block
+    expect(polys.length).toBeGreaterThanOrEqual(2);
+    const blockPoly = polys[1];
+    expect(blockPoly?.kind).toBe("line");
+    const blockPts = blockPoly?.kind === "line" ? blockPoly.points : [];
+    expect(blockPts.length).toBeGreaterThanOrEqual(4);
+
+    // Wedge hypotenuse: (30, 195) -> (290, 45)
+    for (const [bx, by] of blockPts) {
+      const slopeY = 195 - (150 / 260) * (bx - 30);
+      expect(by).toBeLessThanOrEqual(slopeY + 1.0);
+    }
+
+    // Blue normal force N must be perpendicular to slope (260, -150) and point upward (dy < 0)
+    const nArrow = (tpl?.primitives ?? []).find(
+      (p) => p.kind === "arrow" && p.stroke === "#2563eb",
+    );
+    expect(nArrow?.kind).toBe("arrow");
+    if (nArrow?.kind === "arrow") {
+      const p0 = nArrow.points[0];
+      const p1 = nArrow.points[1];
+      expect(p0).toBeDefined();
+      expect(p1).toBeDefined();
+      if (p0 && p1) {
+        const dx = p1[0] - p0[0];
+        const dy = p1[1] - p0[1];
+        const len = Math.hypot(dx, dy);
+        const slopeLen = Math.hypot(260, -150);
+        const unitDot = (dx * 260 + dy * -150) / (len * slopeLen);
+        expect(Math.abs(unitDot)).toBeLessThan(1e-2);
+        expect(dy).toBeLessThan(0);
+      }
+    }
+  });
+
+  it("phys-pendulum-math keeps exact string length between equilibrium and displaced bob", () => {
+    const tpl = ALL_LIBRARY_TEMPLATES.find((t) => t.id === "phys-pendulum-math");
+    expect(tpl).toBeDefined();
+    const prims = tpl?.primitives ?? [];
+    const pivot = { x: 120, y: 14 };
+    const eqBob = prims.find(
+      (p) => p.kind === "ellipse" && p.w >= 20 && p.strokeStyle === "dashed",
+    );
+    const dispBob = prims.find(
+      (p) => p.kind === "ellipse" && p.w >= 20 && p.strokeStyle !== "dashed",
+    );
+    expect(eqBob?.kind).toBe("ellipse");
+    expect(dispBob?.kind).toBe("ellipse");
+    if (eqBob?.kind === "ellipse" && dispBob?.kind === "ellipse") {
+      const eqLen = Math.hypot(eqBob.x + eqBob.w / 2 - pivot.x, eqBob.y + eqBob.h / 2 - pivot.y);
+      const dispLen = Math.hypot(
+        dispBob.x + dispBob.w / 2 - pivot.x,
+        dispBob.y + dispBob.h / 2 - pivot.y,
+      );
+      expect(Math.abs(eqLen - dispLen)).toBeLessThan(1.0);
+    }
+  });
+
+  it("phys-lens-convex and phys-lens-concave satisfy exact thin-lens ray intersections", () => {
+    // Convex: xL=160, y0=96, F=48, obj A(80,96)->B(80,56) => img A'(280,96)->B'(280,156)
+    const convex = ALL_LIBRARY_TEMPLATES.find((t) => t.id === "phys-lens-convex");
+    const cPrims = convex?.primitives ?? [];
+    const cImg = cPrims.find((p) => p.kind === "arrow" && p.stroke === "#059669");
+    const cRay1 = cPrims.find(
+      (p) => p.kind === "line" && p.stroke === "#dc2626" && p.points[0]?.[0] === 160,
+    );
+    const cRay2 = cPrims.find((p) => p.kind === "line" && p.stroke === "#d97706");
+    expect(cImg?.kind).toBe("arrow");
+    expect(cRay1?.kind).toBe("line");
+    expect(cRay2?.kind).toBe("line");
+    if (cImg?.kind === "arrow" && cRay1?.kind === "line" && cRay2?.kind === "line") {
+      const tip = cImg.points[1];
+      const r1End = cRay1.points[1];
+      const r2End = cRay2.points[1];
+      expect(tip && r1End && r2End).toBeTruthy();
+      if (tip && r1End && r2End) {
+        // Both rays hit exact image tip B'
+        expect(Math.hypot(r1End[0] - tip[0], r1End[1] - tip[1])).toBeLessThan(1.0);
+        expect(Math.hypot(r2End[0] - tip[0], r2End[1] - tip[1])).toBeLessThan(1.0);
+        // Ray 1 crosses axis at exact right focus F(208, 96)
+        const r1Start = cRay1.points[0];
+        if (r1Start) {
+          const tF = (96 - r1Start[1]) / (r1End[1] - r1Start[1]);
+          const xF = r1Start[0] + tF * (r1End[0] - r1Start[0]);
+          expect(Math.abs(xF - 208)).toBeLessThan(1.0);
+        }
+      }
+    }
+
+    // Concave: xL=160, y0=104, F=60, obj A(40,104)->B(40,50) => virtual img A'(120,104)->B'(120,86)
+    const concave = ALL_LIBRARY_TEMPLATES.find((t) => t.id === "phys-lens-concave");
+    const vPrims = concave?.primitives ?? [];
+    const vImg = vPrims.find((p) => p.kind === "arrow" && p.stroke === "#059669");
+    const vExt = vPrims.find(
+      (p) => p.kind === "line" && p.stroke === "#dc2626" && p.strokeStyle === "dashed",
+    );
+    const vRay2 = vPrims.find((p) => p.kind === "line" && p.stroke === "#d97706");
+    expect(vImg?.kind).toBe("arrow");
+    expect(vExt?.kind).toBe("line");
+    expect(vRay2?.kind).toBe("line");
+    if (vImg?.kind === "arrow" && vExt?.kind === "line" && vRay2?.kind === "line") {
+      const tip = vImg.points[1];
+      const e0 = vExt.points[0];
+      const e1 = vExt.points[1];
+      const r0 = vRay2.points[0];
+      const r1 = vRay2.points[1];
+      if (tip && e0 && e1 && r0 && r1) {
+        const yExtAtTip = e0[1] + ((tip[0] - e0[0]) / (e1[0] - e0[0])) * (e1[1] - e0[1]);
+        const yRay2AtTip = r0[1] + ((tip[0] - r0[0]) / (r1[0] - r0[0])) * (r1[1] - r0[1]);
+        expect(Math.abs(yExtAtTip - tip[1])).toBeLessThan(1.0);
+        expect(Math.abs(yRay2AtTip - tip[1])).toBeLessThan(1.0);
+      }
+    }
+  });
+
+  it("enforces Russian consistency across all 72 template titles and labels", () => {
+    const forbidden = ["Hmax", "XOR", "if / else", "while / for", "LIFO", "FIFO", "T, °C"];
+    for (const tpl of ALL_LIBRARY_TEMPLATES) {
+      for (const word of forbidden) {
+        expect(tpl.title).not.toContain(word);
+      }
+      for (const p of tpl.primitives) {
+        if (p.kind === "text") {
+          for (const word of forbidden) {
+            expect(p.text).not.toContain(word);
+          }
+          if (tpl.id === "inf-game-tree") {
+            expect(p.text).not.toBe("W");
+            expect(p.text).not.toBe("L");
+          }
+        }
+      }
+    }
+  });
 });

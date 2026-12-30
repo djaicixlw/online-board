@@ -223,6 +223,55 @@ export function sampleCurve(
   return pts;
 }
 
+/** Smooth circular arc in screen degrees (0° = +x right, 90° = +y down, -90° = -y up). */
+export function arcSegment(
+  cx: number,
+  cy: number,
+  r: number,
+  startDeg: number,
+  endDeg: number,
+  opts: LineOpts = {},
+  steps = 16,
+): LinePrimitive {
+  return polyline(
+    sampleCurve(
+      (deg) => {
+        const rad = (deg * Math.PI) / 180;
+        return [cx + Math.cos(rad) * r, cy + Math.sin(rad) * r];
+      },
+      startDeg,
+      endDeg,
+      steps,
+    ),
+    opts,
+  );
+}
+
+/** Smooth elliptical arc in screen degrees (0..180 = front/bottom, 180..360 = back/top). */
+export function ellipseArc(
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  startDeg: number,
+  endDeg: number,
+  opts: LineOpts = {},
+  steps = 20,
+): LinePrimitive {
+  return polyline(
+    sampleCurve(
+      (deg) => {
+        const rad = (deg * Math.PI) / 180;
+        return [cx + Math.cos(rad) * rx, cy + Math.sin(rad) * ry];
+      },
+      startDeg,
+      endDeg,
+      steps,
+    ),
+    opts,
+  );
+}
+
 /** Generates vertical or horizontal spring coils between two points. */
 export function springSegment(
   x1: number,
@@ -439,13 +488,17 @@ export function resistorH(
   h = 20,
   tag?: string,
   leadLen = 20,
+  tagPos: "top" | "bottom" = "top",
 ): LibraryPrimitive[] {
   const out: LibraryPrimitive[] = [
     line(cx - w / 2 - leadLen, cy, cx - w / 2, cy, { strokeWidth: 2 }),
     line(cx + w / 2, cy, cx + w / 2 + leadLen, cy, { strokeWidth: 2 }),
     rect(cx - w / 2, cy - h / 2, w, h, { stroke: DEFAULT_INK, bg: "#ffffff", strokeWidth: 2 }),
   ];
-  if (tag) out.push(label(cx, cy - h / 2 - 22, tag, { fontSize: 14, align: "center" }));
+  if (tag) {
+    const ty = tagPos === "bottom" ? cy + h / 2 + 6 : cy - h / 2 - 22;
+    out.push(label(cx, ty, tag, { fontSize: 14, align: "center" }));
+  }
   return out;
 }
 
@@ -479,49 +532,102 @@ export function batteryH(cx: number, cy: number, tag?: string, leadLen = 24): Li
   return out;
 }
 
-export function capacitorH(cx: number, cy: number, tag?: string, leadLen = 24): LibraryPrimitive[] {
+export function capacitorH(
+  cx: number,
+  cy: number,
+  tag?: string,
+  leadLen = 24,
+  tagPos: "top" | "bottom" = "bottom",
+): LibraryPrimitive[] {
   const out: LibraryPrimitive[] = [
     line(cx - 6 - leadLen, cy, cx - 6, cy, { strokeWidth: 2 }),
     line(cx + 6, cy, cx + 6 + leadLen, cy, { strokeWidth: 2 }),
     line(cx - 6, cy - 18, cx - 6, cy + 18, { strokeWidth: 2.5 }),
     line(cx + 6, cy - 18, cx + 6, cy + 18, { strokeWidth: 2.5 }),
   ];
-  if (tag) out.push(label(cx, cy + 22, tag, { fontSize: 14, align: "center" }));
+  if (tag) {
+    const ty = tagPos === "top" ? cy - 38 : cy + 22;
+    out.push(label(cx, ty, tag, { fontSize: 14, align: "center" }));
+  }
   return out;
 }
 
-export function coilH(cx: number, cy: number, tag?: string, loops = 4): LibraryPrimitive[] {
-  const w = loops * 16;
+export function coilH(
+  cx: number,
+  cy: number,
+  tag?: string,
+  loops = 4,
+  leadLen = 18,
+  tagPos: "top" | "bottom" = "bottom",
+): LibraryPrimitive[] {
+  const loopR = 8;
+  const w = loops * loopR * 2;
   const pts: [number, number][] = [
-    [cx - w / 2 - 18, cy],
+    [cx - w / 2 - leadLen, cy],
     [cx - w / 2, cy],
   ];
+  const segsPerLoop = 6;
   for (let i = 0; i < loops; i++) {
-    const sx = cx - w / 2 + i * 16;
-    pts.push([sx + 4, cy - 14], [sx + 12, cy - 14], [sx + 16, cy]);
+    const lcx = cx - w / 2 + i * loopR * 2 + loopR;
+    for (let s = 1; s <= segsPerLoop; s++) {
+      const deg = 180 + (180 * s) / segsPerLoop;
+      const rad = (deg * Math.PI) / 180;
+      pts.push([
+        Math.round((lcx + Math.cos(rad) * loopR) * 10) / 10,
+        Math.round((cy + Math.sin(rad) * loopR * 1.45) * 10) / 10,
+      ]);
+    }
   }
-  pts.push([cx + w / 2 + 18, cy]);
-  const out: LibraryPrimitive[] = [polyline(pts, { strokeWidth: 2, round: true })];
-  if (tag) out.push(label(cx, cy + 8, tag, { fontSize: 14, align: "center" }));
+  pts.push([cx + w / 2 + leadLen, cy]);
+  const out: LibraryPrimitive[] = [polyline(pts, { strokeWidth: 2, round: false })];
+  if (tag) {
+    const ty = tagPos === "top" ? cy - 32 : cy + 8;
+    out.push(label(cx, ty, tag, { fontSize: 14, align: "center" }));
+  }
   return out;
 }
 
-export function lamp(cx: number, cy: number, r = 16, tag?: string): LibraryPrimitive[] {
+export function lamp(
+  cx: number,
+  cy: number,
+  r = 16,
+  tag?: string,
+  leadLen = 0,
+): LibraryPrimitive[] {
   const d = r * 0.707;
-  const out: LibraryPrimitive[] = [
+  const out: LibraryPrimitive[] = [];
+  if (leadLen > 0) {
+    out.push(line(cx - r - leadLen, cy, cx - r, cy, { strokeWidth: 2 }));
+    out.push(line(cx + r, cy, cx + r + leadLen, cy, { strokeWidth: 2 }));
+  }
+  out.push(
     circle(cx, cy, r, { bg: "#ffffff", strokeWidth: 2 }),
     line(cx - d, cy - d, cx + d, cy + d, { strokeWidth: 1.5 }),
     line(cx - d, cy + d, cx + d, cy - d, { strokeWidth: 1.5 }),
-  ];
+  );
   if (tag) out.push(label(cx, cy + r + 5, tag, { fontSize: 13, align: "center" }));
   return out;
 }
 
-export function meterCircle(cx: number, cy: number, letter: string, r = 16): LibraryPrimitive[] {
-  return [
+export function meterCircle(
+  cx: number,
+  cy: number,
+  letter: string,
+  r = 16,
+  leadLen = 0,
+  tag?: string,
+): LibraryPrimitive[] {
+  const out: LibraryPrimitive[] = [];
+  if (leadLen > 0) {
+    out.push(line(cx - r - leadLen, cy, cx - r, cy, { strokeWidth: 2 }));
+    out.push(line(cx + r, cy, cx + r + leadLen, cy, { strokeWidth: 2 }));
+  }
+  out.push(
     circle(cx, cy, r, { bg: "#ffffff", strokeWidth: 2 }),
     label(cx, cy - 9, letter, { fontSize: 15, align: "center" }),
-  ];
+  );
+  if (tag) out.push(label(cx, cy + r + 5, tag, { fontSize: 13, align: "center" }));
+  return out;
 }
 
 export function switchH(cx: number, cy: number, open = true, tag?: string): LibraryPrimitive[] {
@@ -578,7 +684,7 @@ export function estimateTextBox(
 ): { width: number; height: number } {
   const lines = text.split("\n");
   const longest = Math.max(1, ...lines.map((l) => Array.from(l).length));
-  const charFactor = mono ? 0.62 : 0.58;
+  const charFactor = mono ? 0.64 : 0.64;
   return {
     width: Math.max(10, Math.round(longest * fontSize * charFactor)),
     height: Math.max(fontSize * LINE_HEIGHT, Math.round(lines.length * fontSize * LINE_HEIGHT)),
