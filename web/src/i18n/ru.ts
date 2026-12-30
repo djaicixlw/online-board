@@ -206,6 +206,37 @@ export const RU_STRINGS = {
   helpFilesPaste: "Вставить картинку: Ctrl+V или перетащить на холст",
   helpFilesPdf: "Загрузить PDF: кнопка «PDF» в верхней панели (у преподавателя)",
   helpFilesDelete: "Удалить фото или страницу PDF: выделите и нажмите Delete",
+
+  // STEM Library (Physics, Math, Informatics + local presets)
+  libraryButtonLabel: "Библиотека",
+  libraryButtonTitle: "Открыть библиотеку схем и шаблонов ОГЭ/ЕГЭ",
+  libraryTitle: "Библиотека",
+  librarySubjectsAria: "Предметы библиотеки",
+  libraryTabPhysics: "Физика",
+  libraryTabMath: "Математика",
+  libraryTabInformatics: "Информатика",
+  libraryTabCustom: "Мои",
+  libraryAllCategories: "Все",
+  librarySearchPlaceholder: "Поиск схемы или шаблона…",
+  libraryStyleLabel: "Стиль линий шаблона",
+  libraryStyleClean: "Чёткий",
+  libraryStyleHand: "От руки",
+  libraryInsertHint: "Вставить на доску",
+  libraryNothingFound: "По запросу ничего не найдено.",
+  libraryEmptyCustom:
+    "Здесь пока пусто. Выделите объекты на доске и нажмите «Сохранить выделенное».",
+  librarySaveSelection: "Сохранить выделенное",
+  libraryPresetNamePlaceholder: "Название заготовки…",
+  librarySelectSomethingFirst: "Сначала выделите на холсте фигуры, линии или текст.",
+  libraryImagesSkippedOnly:
+    "Картинки нельзя сохранить в локальную библиотеку — выделите фигуры или текст.",
+  libraryImagesSkippedNote: "Картинки пропущены — сохранятся только фигуры, линии и текст.",
+  librarySavedToast: "Заготовка сохранена в раздел «Мои».",
+  libraryStorageFullError: "Не удалось сохранить: локальная память браузера заполнена.",
+  libraryExportJson: "Экспорт JSON",
+  libraryImportJson: "Импорт JSON",
+  libraryImportError: "Не удалось прочитать файл библиотеки.",
+  libraryImportedToast: "Импортировано заготовок:",
 } as const;
 
 export const RU = RU_STRINGS;

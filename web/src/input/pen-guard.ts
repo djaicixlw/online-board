@@ -41,7 +41,7 @@ export function isExcalidrawUiTarget(target: unknown): boolean {
   if (typeof el.closest === "function") {
     return Boolean(
       el.closest(
-        ".App-menu, .App-toolbar, .App-bottom-bar, .Island, .layer-ui__wrapper, button, input, select, textarea, label, a, [role='button'], [role='dialog']",
+        ".App-menu, .App-toolbar, .App-bottom-bar, .Island, .layer-ui__wrapper, .pole-library-drawer, button, input, select, textarea, label, a, [role='button'], [role='dialog']",
       ),
     );
   }

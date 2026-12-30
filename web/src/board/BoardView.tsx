@@ -7,7 +7,7 @@ import {
   restoreElements,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BINDABLE_TRANSPARENT_BG,
   BoardCollabClient,
@@ -62,8 +62,11 @@ import {
   type ErasableItem,
   type EraserTrailPoint,
 } from "./fast-eraser.js";
+import { extractSelectedElementsForPreset } from "../library/builders.js";
 import { PdfImportModal } from "./PdfImportModal.js";
 import { RemoteOverlays } from "./RemoteOverlays.js";
+
+const StemLibraryDrawer = lazy(() => import("../library/StemLibraryDrawer.js"));
 import {
   computePdfPagePlacements,
   PDF_PAGE_GAP_PX,
@@ -199,6 +202,18 @@ export default function BoardView({ boardId }: { boardId: string }) {
   const collabButtonRef = useRef<HTMLButtonElement | null>(null);
   const collabMenuRef = useRef<HTMLDivElement | null>(null);
   const [isHelpOpen, setIsHelpOpen] = useState<boolean>(false);
+  const [isLibraryOpen, setIsLibraryOpen] = useState<boolean>(false);
+  const libraryInsertCascadeRef = useRef<{
+    count: number;
+    scrollX: number;
+    scrollY: number;
+    zoom: number;
+  }>({
+    count: 0,
+    scrollX: 0,
+    scrollY: 0,
+    zoom: 1,
+  });
   const [isTeacher, setIsTeacher] = useState<boolean>(false);
   const [boardTheme, setBoardTheme] = useState<BoardUiTheme>(() => loadUiTheme());
 
@@ -964,7 +979,9 @@ export default function BoardView({ boardId }: { boardId: string }) {
       if (
         targetEl &&
         typeof targetEl.closest === "function" &&
-        targetEl.closest(".sidebar, .Modal, .popover, .dropdown-menu, .excalidraw-modal-container")
+        targetEl.closest(
+          ".sidebar, .Modal, .popover, .dropdown-menu, .excalidraw-modal-container, .pole-library-drawer",
+        )
       ) {
         return;
       }
@@ -1849,6 +1866,88 @@ export default function BoardView({ boardId }: { boardId: string }) {
 
   const activeErrorText = persistentBoardError ?? bannerError;
 
+  const handleGetLibraryInsertCenter = useCallback(() => {
+    const api = excalidrawApiRef.current;
+    const liveState = api?.getAppState?.() ?? latestAppStateRef.current;
+    const sX = typeof liveState.scrollX === "number" ? liveState.scrollX : viewport.scrollX;
+    const sY = typeof liveState.scrollY === "number" ? liveState.scrollY : viewport.scrollY;
+    const zObj = liveState.zoom as { value?: number } | undefined;
+    const zVal =
+      zObj && typeof zObj.value === "number" && zObj.value > 0 ? zObj.value : viewport.zoom;
+    const rect = document.querySelector(".board-canvas-container")?.getBoundingClientRect();
+    const w = rect?.width ?? containerSize.width;
+    const h = rect?.height ?? containerSize.height;
+    // Shift slightly left when the right-side drawer is open so templates land visibly centered
+    const drawerOffset = isLibraryOpen && w > 760 ? 180 : 0;
+    const baseX = (w - drawerOffset) / 2 / zVal - sX;
+    const baseY = h / 2 / zVal - sY;
+
+    const prev = libraryInsertCascadeRef.current;
+    const moved =
+      Math.abs(prev.scrollX - sX) > 2 ||
+      Math.abs(prev.scrollY - sY) > 2 ||
+      Math.abs(prev.zoom - zVal) > 0.01;
+    const step = moved ? 0 : prev.count % 8;
+    libraryInsertCascadeRef.current = {
+      count: moved ? 1 : prev.count + 1,
+      scrollX: sX,
+      scrollY: sY,
+      zoom: zVal,
+    };
+    return { x: baseX + step * (28 / zVal), y: baseY + step * (28 / zVal) };
+  }, [
+    containerSize.height,
+    containerSize.width,
+    isLibraryOpen,
+    viewport.scrollX,
+    viewport.scrollY,
+    viewport.zoom,
+  ]);
+
+  const handleInsertLibraryElements = useCallback((newElements: ExcalidrawElementLike[]) => {
+    const api = excalidrawApiRef.current;
+    if (!api || newElements.length === 0) return;
+
+    const current = api.getSceneElementsIncludingDeleted?.() ?? latestElementsRef.current;
+    const merged = ensureBindableElements([...current, ...newElements]).elements;
+    const selectedIds: Record<string, boolean> = {};
+    for (const el of newElements) {
+      selectedIds[el.id] = true;
+    }
+
+    latestElementsRef.current = merged;
+    setSceneElementCount(merged.filter((el) => !el.isDeleted).length);
+    api.updateScene({
+      elements: merged,
+      appState: {
+        selectedElementIds: selectedIds,
+        activeTool: { type: "selection", customType: null, locked: false },
+      },
+      ...(CaptureUpdateAction && "IMMEDIATELY" in CaptureUpdateAction
+        ? { captureUpdate: (CaptureUpdateAction as { IMMEDIATELY: unknown }).IMMEDIATELY }
+        : {}),
+    });
+    collabClientRef.current?.queueSceneUpdate(merged);
+    collabClientRef.current?.flushSceneOnPointerRelease(merged);
+  }, []);
+
+  const handleGetSelectedForPreset = useCallback(() => {
+    const api = excalidrawApiRef.current;
+    const current = api?.getSceneElementsIncludingDeleted?.() ?? latestElementsRef.current;
+    const appState = api?.getAppState?.() ?? latestAppStateRef.current;
+    return extractSelectedElementsForPreset(
+      current,
+      appState.selectedElementIds as Record<string, boolean> | undefined,
+    );
+  }, []);
+
+  const handleNormalizeLibraryElements = useCallback((elements: unknown) => {
+    return restoreElements(
+      elements as Parameters<typeof restoreElements>[0],
+      null,
+    ) as unknown as readonly ExcalidrawElementLike[];
+  }, []);
+
   const toggleCollabDropdown = useCallback(() => {
     if (isCollabDropdownOpen) {
       setIsCollabDropdownOpen(false);
@@ -1875,12 +1974,12 @@ export default function BoardView({ boardId }: { boardId: string }) {
     }
   }, [collaborators.length, isCollabDropdownOpen]);
 
-  // Ensure dropdown closes whenever any modal opens (including drag-and-drop PDF)
+  // Ensure dropdown closes whenever any modal or drawer opens (including drag-and-drop PDF)
   useEffect(() => {
-    if (isHelpOpen || pendingPdfFile || isNickDialogOpen) {
+    if (isHelpOpen || isLibraryOpen || pendingPdfFile || isNickDialogOpen) {
       setIsCollabDropdownOpen(false);
     }
-  }, [isHelpOpen, pendingPdfFile, isNickDialogOpen]);
+  }, [isHelpOpen, isLibraryOpen, pendingPdfFile, isNickDialogOpen]);
 
   useEffect(() => {
     if (!isCollabDropdownOpen) {
@@ -2426,6 +2525,17 @@ export default function BoardView({ boardId }: { boardId: string }) {
 
           <button
             type="button"
+            className={`board-top-chip ${isLibraryOpen ? "board-top-chip-active" : ""}`}
+            aria-pressed={isLibraryOpen}
+            onClick={() => setIsLibraryOpen((open) => !open)}
+            title={RU_STRINGS.libraryButtonTitle}
+            data-testid="pole-library-button"
+          >
+            {RU_STRINGS.libraryButtonLabel}
+          </button>
+
+          <button
+            type="button"
             className={`board-top-chip ${penMode ? "board-top-chip-active" : ""}`}
             onClick={handleTogglePenMode}
             title={RU_STRINGS.penModeToggleTitle}
@@ -2504,7 +2614,7 @@ export default function BoardView({ boardId }: { boardId: string }) {
 
       {/* Canvas wrapper: pointer capture is scoped strictly to the canvas container so UI header and modal buttons are never blocked */}
       <div
-        className="board-canvas-container"
+        className={`board-canvas-container${isLibraryOpen ? " board-library-open" : ""}`}
         onPointerDownCapture={handleCanvasPointerDownCapture}
         onPointerMoveCapture={handleCanvasPointerMoveCapture}
         onPointerUpCapture={handleCanvasPointerUpCapture}
@@ -2694,6 +2804,17 @@ export default function BoardView({ boardId }: { boardId: string }) {
             </WelcomeScreen.Center>
           </WelcomeScreen>
         </Excalidraw>
+
+        <Suspense fallback={null}>
+          <StemLibraryDrawer
+            isOpen={isLibraryOpen}
+            onClose={() => setIsLibraryOpen(false)}
+            getInsertCenter={handleGetLibraryInsertCenter}
+            onInsertElements={handleInsertLibraryElements}
+            getSelectedElements={handleGetSelectedForPreset}
+            normalizeElements={handleNormalizeLibraryElements}
+          />
+        </Suspense>
 
         <button
           type="button"

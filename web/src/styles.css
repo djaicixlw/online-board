@@ -268,14 +268,32 @@ body,
   user-select: none;
 }
 
-/* Hide Excalidraw Library trigger for students (teachers keep full access) */
-.board-role-student .sidebar-trigger__label-element,
-.board-role-student .sidebar-trigger,
-.board-role-student .default-sidebar-trigger {
+/* Hide stock Excalidraw Library trigger for all users (replaced by Pole's STEM Library drawer) */
+.board-viewport .excalidraw .sidebar-trigger__label-element,
+.board-viewport .excalidraw .sidebar-trigger,
+.board-viewport .excalidraw .default-sidebar-trigger {
   display: none !important;
 }
 
 /* Keep Excalidraw toolbar centered cleanly below top bar without overlapping controls */
+/* Reserve drawer width on desktop when Pole's STEM Library drawer is open */
+@media (min-width: 761px) {
+  .board-canvas-container.board-library-open .excalidraw .App-menu_top {
+    padding-right: 360px;
+    box-sizing: border-box;
+    grid-template-columns: auto 1fr auto;
+    grid-gap: 1rem;
+  }
+
+  .board-canvas-container.board-library-open .excalidraw .App-menu_top > :nth-child(2) {
+    justify-self: center;
+  }
+
+  .board-canvas-container.board-library-open .excalidraw .layer-ui__wrapper__footer-right {
+    margin-right: 360px;
+  }
+}
+
 /* Ensure hamburger menu dropdown and popups stay above other panels */
 .board-canvas-container .excalidraw .main-menu,
 .board-canvas-container .excalidraw .dropdown-menu {
